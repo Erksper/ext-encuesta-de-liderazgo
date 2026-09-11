@@ -1,4 +1,4 @@
-<div class="reporte-categoria-container">
+<div class="reporte-categoria-container notranslate" translate="no">
     <div class="reporte-header">
         <div class="header-content">
             <div class="header-title">

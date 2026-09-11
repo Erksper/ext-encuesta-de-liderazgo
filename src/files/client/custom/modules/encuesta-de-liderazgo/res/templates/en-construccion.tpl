@@ -1,4 +1,4 @@
-<div class="record-container">
+<div class="record-container notranslate" translate="no">
     <div class="row">
         <div class="col-md-8 col-md-offset-2">
             <div class="alert alert-info text-center" style="margin-top: 30px; padding: 40px;">

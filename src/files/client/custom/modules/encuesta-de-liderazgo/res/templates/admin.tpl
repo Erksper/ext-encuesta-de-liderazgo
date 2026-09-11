@@ -1,8 +1,8 @@
-<div class="page-header text-center">
+<div class="page-header text-center" translate="no">
     <h2>Administración de Liderazgo</h2>
 </div>
 
-<div class="admin-container">
+<div class="admin-container notranslate" translate="no">
     <div class="row">
         <div class="col-md-10 col-md-offset-1">
 
@@ -86,19 +86,18 @@
             </div>
 
             <!-- ============================================================ -->
-            <!-- BLOQUE TEMPORAL DE PRUEBA - QUITAR ANTES DE PASAR A PRODUCCIÓN -->
-            <!-- Permite correr los jobs manualmente en ambientes sin cron.    -->
-            <!-- Borrar este bloque completo + el que está en admin.js con el -->
-            <!-- mismo comentario + Controllers/EncuestaLiderazgoJobPrueba.php-->
+            <!-- Ejecución manual de jobs (solo administradores).              -->
+            <!-- Esta página ya redirige a no-administradores en setup(),     -->
+            <!-- así que este panel nunca se renderiza para otros usuarios.   -->
             <!-- ============================================================ -->
-            <div class="panel panel-warning">
+            <div class="panel panel-warning notranslate" translate="no">
                 <div class="panel-heading">
                     <h3 class="panel-title">
-                        <i class="fas fa-flask"></i> [TEMPORAL] Ejecutar Jobs Manualmente (solo pruebas)
+                        <i class="fas fa-sync"></i> Ejecutar Jobs Manualmente
                     </h3>
                 </div>
                 <div class="panel-body">
-                    <p class="text-muted">Este panel es solo para el ambiente de prueba (sin cron). Quitar antes de producción.</p>
+                    <p class="text-muted">Dispara de inmediato los jobs programados del módulo, sin esperar al cron.</p>
                     <button class="btn btn-warning" data-action="ejecutarCorregirAsesores" style="margin-right: 10px;">
                         <i class="fas fa-sync"></i> Correr "Corregir Asesores Por Evaluar"
                     </button>
@@ -107,7 +106,6 @@
                     </button>
                 </div>
             </div>
-            <!-- ===================== FIN BLOQUE TEMPORAL ===================== -->
 
             <!-- Botón de Volver -->
             <div class="text-center" style="margin-top: 20px;">

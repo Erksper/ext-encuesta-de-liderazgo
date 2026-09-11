@@ -1,6 +1,6 @@
 <link rel="stylesheet" type="text/css" href="client/custom/modules/encuesta-de-liderazgo/res/css/el-landing.css">
 
-<div class="el-page-header">
+<div class="el-page-header notranslate" translate="no">
     <div class="el-header-icon">
         <i class="fas fa-user-tie"></i>
     </div>
@@ -10,7 +10,7 @@
     </div>
 </div>
 
-<div class="record-container">
+<div class="record-container notranslate" translate="no">
     <div class="row">
         <div class="col-md-8 col-md-offset-2">
 

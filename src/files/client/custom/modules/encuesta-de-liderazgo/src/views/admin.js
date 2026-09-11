@@ -6,10 +6,8 @@ define('encuesta-de-liderazgo:views/admin', ['view'], function (Dep) {
         
         events: {
             'click [data-action="cargarCSV"]': 'procesarCSV',
-            // ===== INICIO TEMPORAL DE PRUEBA - quitar junto con el bloque de admin.tpl =====
             'click [data-action="ejecutarCorregirAsesores"]': 'ejecutarJobCorregirAsesores',
             'click [data-action="ejecutarAnonimizarVencidos"]': 'ejecutarJobAnonimizarVencidos'
-            // ===== FIN TEMPORAL DE PRUEBA =====
         },
         
         setup: function () {
@@ -716,11 +714,8 @@ define('encuesta-de-liderazgo:views/admin', ['view'], function (Dep) {
         },
         
         // ================================================================
-        // INICIO BLOQUE TEMPORAL DE PRUEBA - QUITAR ANTES DE PRODUCCIÓN
-        // Corre los jobs manualmente vía AJAX, para ambientes sin cron.
-        // Quitar estos 2 métodos + el bloque de eventos de arriba + el
-        // panel correspondiente en admin.tpl + el controlador
-        // Controllers/EncuestaLiderazgoJobPrueba.php
+        // Ejecución manual de jobs vía AJAX (solo administradores; esta
+        // página ya redirige a no-admins en setup()).
         // ================================================================
         ejecutarJobCorregirAsesores: function () {
             if (!confirm('¿Ejecutar "Corregir Asesores Por Evaluar" ahora? Esto modificará datos reales del periodo activo.')) {
@@ -761,7 +756,6 @@ define('encuesta-de-liderazgo:views/admin', ['view'], function (Dep) {
                 Espo.Ui.error('Error ejecutando el job.');
             }.bind(this));
         },
-        // ===================== FIN BLOQUE TEMPORAL =====================
 
         buscarUsuarioPorNombre: function(nombre) {
             return new Promise(function(resolve, reject) {

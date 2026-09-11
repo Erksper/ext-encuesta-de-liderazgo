@@ -1,7 +1,7 @@
 <link rel="stylesheet" type="text/css" href="client/custom/modules/encuesta-de-liderazgo/res/css/el-landing.css">
 <link rel="stylesheet" type="text/css" href="client/custom/modules/encuesta-de-liderazgo/res/css/el-encuesta.css">
 
-<div class="record-container">
+<div class="record-container notranslate" translate="no">
     <div class="row">
         <div class="col-md-10 col-md-offset-1">
 

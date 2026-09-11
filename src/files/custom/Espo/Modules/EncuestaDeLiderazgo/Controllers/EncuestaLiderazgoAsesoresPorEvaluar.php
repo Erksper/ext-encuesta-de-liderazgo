@@ -164,8 +164,8 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
 
     // Minutos mínimos entre envíos. TEMPORAL para pruebas: luego pasarán a ser
     // varios días (ej: 4320 = 3 días). Son independientes entre sí.
-    const MINUTOS_ENTRE_MENSAJES_GENERAL = 5;
-    const MINUTOS_ENTRE_MENSAJES_INDIVIDUAL = 5;
+    const MINUTOS_ENTRE_MENSAJES_GENERAL = 1440;
+    const MINUTOS_ENTRE_MENSAJES_INDIVIDUAL = 360;
 
     private function _minutosRestantes(?string $fechaUltimoEnvio, int $minutosEspera): int
     {

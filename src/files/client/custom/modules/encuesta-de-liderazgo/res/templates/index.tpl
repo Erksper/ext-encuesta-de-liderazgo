@@ -1,8 +1,8 @@
-<div class="page-header text-center">
+<div class="page-header text-center" translate="no">
     <h2>Evaluación de Liderazgo</h2>
 </div>
 
-<div class="record-container">
+<div class="record-container notranslate" translate="no">
     <div class="row">
         <div class="col-md-10 col-md-offset-1">
 
@@ -74,7 +74,7 @@
 </div>
 
 {{#if mostrarPreviewTabla}}
-<div class="row" style="margin-top: 20px;">
+<div class="row notranslate" translate="no" style="margin-top: 20px;">
     <div class="col-md-12">
         <div class="panel panel-info">
             <div class="panel-heading">

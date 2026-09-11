@@ -1,10 +1,9 @@
 <?php
 // ================================================================
-// ARCHIVO TEMPORAL DE PRUEBA - BORRAR ANTES DE PASAR A PRODUCCIÓN.
-// Permite disparar los jobs manualmente desde el botón agregado en
-// Liderazgo/admin, para probar en ambientes sin cron configurado.
-// Quitar este archivo junto con los bloques marcados como
-// "TEMPORAL" en admin.js y admin.tpl.
+// Permite disparar manualmente, desde un botón en Liderazgo/admin
+// (solo administradores), los jobs "Corregir Asesores Por Evaluar" y
+// "Anonimizar Periodos Vencidos", además de su ejecución normal por
+// cron vía Scheduled Job.
 // ================================================================
 
 namespace Espo\Modules\EncuestaDeLiderazgo\Controllers;

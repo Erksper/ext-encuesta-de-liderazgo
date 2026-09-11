@@ -1,4 +1,4 @@
-<div class="reporte-liderazgo-container">
+<div class="reporte-liderazgo-container notranslate" translate="no">
     <div class="reporte-header">
         {{#if esAdmin}}
         <a href="#Liderazgo/admin" class="btn-admin">

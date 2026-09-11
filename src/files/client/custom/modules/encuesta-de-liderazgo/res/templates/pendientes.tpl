@@ -2,7 +2,7 @@
 <link rel="stylesheet" type="text/css" href="client/custom/modules/encuesta-de-liderazgo/res/css/el-periodo.css">
 <link rel="stylesheet" type="text/css" href="client/custom/modules/encuesta-de-liderazgo/res/css/el-pendientes.css">
 
-<div class="el-page-header">
+<div class="el-page-header notranslate" translate="no">
     <div class="el-header-icon">
         <i class="fas fa-users-cog"></i>
     </div>
@@ -12,7 +12,7 @@
     </div>
 </div>
 
-<div id="el-pendientes-body">
+<div id="el-pendientes-body" class="notranslate" translate="no">
     <div class="record-container">
         <div class="row">
             <div class="col-md-8 col-md-offset-2" style="text-align:center; padding: 60px 0;">

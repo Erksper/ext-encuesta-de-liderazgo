@@ -196,6 +196,48 @@ class CorregirAsesoresPorEvaluar implements JobDataLess
     }
 
     // =========================================================
+    //  Nombres de usuario (para los logs detallados)
+    // =========================================================
+
+    private function nombresPorUsuario(PDO $pdo, array $userIds): array
+    {
+        $userIds = array_values(array_unique(array_filter($userIds)));
+        if (empty($userIds)) {
+            return [];
+        }
+        $placeholders = implode(',', array_fill(0, count($userIds), '?'));
+        $sql = "SELECT id, user_name as userName, first_name as firstName, last_name as lastName
+                FROM user WHERE id IN ($placeholders)";
+        $sth = $pdo->prepare($sql);
+        $sth->execute($userIds);
+
+        $nombres = [];
+        foreach ($sth->fetchAll(PDO::FETCH_ASSOC) as $u) {
+            $nombre = trim(($u['firstName'] ?? '') . ' ' . ($u['lastName'] ?? ''));
+            $nombres[$u['id']] = $nombre !== '' ? $nombre : $u['userName'];
+        }
+        return $nombres;
+    }
+
+    private function nombresPorTeam(PDO $pdo, array $teamIds): array
+    {
+        $teamIds = array_values(array_unique(array_filter($teamIds)));
+        if (empty($teamIds)) {
+            return [];
+        }
+        $placeholders = implode(',', array_fill(0, count($teamIds), '?'));
+        $sql = "SELECT id, name FROM team WHERE id IN ($placeholders)";
+        $sth = $pdo->prepare($sql);
+        $sth->execute($teamIds);
+
+        $nombres = [];
+        foreach ($sth->fetchAll(PDO::FETCH_ASSOC) as $t) {
+            $nombres[$t['id']] = $t['name'];
+        }
+        return $nombres;
+    }
+
+    // =========================================================
     //  Estado actual: líderes elegibles hoy -> [userId => teamId]
     //  Igual criterio que getActionGetLideresDisponibles.
     // =========================================================
@@ -254,13 +296,34 @@ class CorregirAsesoresPorEvaluar implements JobDataLess
 
         $nuevos = [];
 
+        $nombresLideres = $this->nombresPorUsuario(
+            $pdo,
+            array_merge(array_keys($leaderState), array_keys($registrados))
+        );
+        $teamIds = array_values(array_unique(array_merge(
+            array_values($leaderState),
+            array_column($registrados, 'teamId')
+        )));
+        $nombresTeams = $this->nombresPorTeam($pdo, $teamIds);
+
         foreach ($leaderState as $liderId => $teamId) {
             $existente = $registrados[$liderId] ?? null;
+            $nombreLider = $nombresLideres[$liderId] ?? $liderId;
+            $nombreOficina = $nombresTeams[$teamId] ?? $teamId;
 
             if (!$existente) {
                 // Líder nunca antes registrado en este periodo -> nuevo, se agrega Activo.
                 $nuevos[] = [Util::generateId(), $periodoId, $liderId, $teamId];
                 $resumen['lideresCreados']++;
+                $this->log(
+                    'created',
+                    'User',
+                    $liderId,
+                    $nombreLider,
+                    'success',
+                    "El usuario {$nombreLider} fue agregado como líder (oficina: {$nombreOficina}). " .
+                    "Se generarán sus evaluaciones pendientes con los asesores de esa oficina."
+                );
                 continue;
             }
 
@@ -270,12 +333,29 @@ class CorregirAsesoresPorEvaluar implements JobDataLess
                                 SET estado = 'Activo', team_asesor_id = ? WHERE id = ?")
                     ->execute([$teamId, $existente['id']]);
                 $resumen['lideresReactivados']++;
+                $this->log(
+                    'updated',
+                    'User',
+                    $liderId,
+                    $nombreLider,
+                    'success',
+                    "El usuario {$nombreLider} fue reactivado como líder (oficina: {$nombreOficina})."
+                );
             } elseif ($existente['teamId'] !== $teamId) {
                 // Sigue Activo pero cambió de oficina -> actualizar oficina.
+                $nombreOficinaAnterior = $nombresTeams[$existente['teamId']] ?? $existente['teamId'];
                 $pdo->prepare("UPDATE encuesta_liderazgo_asesores_evaluados
                                 SET team_asesor_id = ? WHERE id = ?")
                     ->execute([$teamId, $existente['id']]);
                 $resumen['lideresOficinaActualizada']++;
+                $this->log(
+                    'updated',
+                    'User',
+                    $liderId,
+                    $nombreLider,
+                    'success',
+                    "El líder {$nombreLider} se cambió de oficina: {$nombreOficinaAnterior} -> {$nombreOficina}."
+                );
             }
             // Si sigue Activo y la oficina no cambió, no se toca.
         }
@@ -285,6 +365,16 @@ class CorregirAsesoresPorEvaluar implements JobDataLess
         foreach ($registrados as $liderId => $row) {
             if ($row['estado'] === 'Activo' && !isset($leaderState[$liderId])) {
                 $idsADesactivar[] = $row['id'];
+                $nombreLider = $nombresLideres[$liderId] ?? $liderId;
+                $this->log(
+                    'disabled',
+                    'User',
+                    $liderId,
+                    $nombreLider,
+                    'warning',
+                    "El usuario {$nombreLider} dejó de ser elegible como líder (fue desactivado/eliminado, " .
+                    "perdió el rol de gerente/director/coordinador, o se quedó sin oficina válida)."
+                );
             }
         }
         if (!empty($idsADesactivar)) {
@@ -349,7 +439,7 @@ class CorregirAsesoresPorEvaluar implements JobDataLess
         $existentes = $sth->fetchAll(PDO::FETCH_ASSOC);
 
         $existentesKeys = [];
-        $idsAEliminar = [];
+        $aEliminar = []; // id => ['liderId'=>, 'asesorId'=>, 'motivo'=>'oficina'|'lider'|'asesor']
 
         foreach ($existentes as $fila) {
             $clave = "{$fila['liderId']}|{$fila['asesorId']}";
@@ -368,34 +458,146 @@ class CorregirAsesoresPorEvaluar implements JobDataLess
             if ($liderElegible && $asesorElegible) {
                 // Ambos siguen siendo válidos como líder/asesor, pero sus oficinas
                 // actuales ya no coinciden entre sí -> cambio de oficina: borrado duro.
-                $idsAEliminar[] = $fila['id'];
+                $aEliminar[$fila['id']] = ['liderId' => $fila['liderId'], 'asesorId' => $fila['asesorId'], 'motivo' => 'oficina'];
             } elseif ($fila['evaluado'] !== 'evaluado') {
                 // Líder o asesor ya no es elegible (eliminado/desactivado/sin rol/sin
                 // oficina), y esta fila no está contestada -> se elimina.
-                $idsAEliminar[] = $fila['id'];
+                $aEliminar[$fila['id']] = [
+                    'liderId' => $fila['liderId'],
+                    'asesorId' => $fila['asesorId'],
+                    'motivo' => !$liderElegible ? 'lider' : 'asesor',
+                ];
             }
             // Si no es elegible pero SÍ está 'evaluado' -> se conserva (no se agrega a la lista).
         }
 
-        if (!empty($idsAEliminar)) {
-            [$elim, $enc] = $this->eliminarFilasPorEvaluarPorIds($pdo, $idsAEliminar);
-            $resumen['filasEliminadas'] += $elim;
-            $resumen['encuestasEliminadas'] += $enc;
+        $detalleEliminadas = []; // id => bool (tenía encuesta ya contestada/parcial)
+        if (!empty($aEliminar)) {
+            $detalleEliminadas = $this->eliminarFilasPorEvaluarPorIds($pdo, array_keys($aEliminar));
+            $resumen['filasEliminadas'] += count($detalleEliminadas);
+            $resumen['encuestasEliminadas'] += count(array_filter($detalleEliminadas));
         }
 
         // Pares faltantes: objetivo que no tiene fila viva -> crear 'sin_evaluar'.
         $nuevasFilas = [];
+        $agregadosPorAsesor = []; // asesorId => [liderId, ...]
         foreach (array_keys($objetivo) as $clave) {
             if (isset($existentesKeys[$clave])) {
                 continue;
             }
             [$liderId, $asesorId] = explode('|', $clave, 2);
             $nuevasFilas[] = [Util::generateId(), $periodoId, $liderId, $asesorId];
+            $agregadosPorAsesor[$asesorId][] = $liderId;
         }
 
         if (!empty($nuevasFilas)) {
             $this->insertarFilasPorEvaluar($pdo, $nuevasFilas);
             $resumen['filasCreadas'] += count($nuevasFilas);
+        }
+
+        $this->logDetalladoPorAsesor($pdo, $advisorState, $aEliminar, $detalleEliminadas, $agregadosPorAsesor);
+    }
+
+    /**
+     * Escribe un log individual por cada asesor afectado, nombrando qué
+     * líderes se le quitaron (y si tenían encuesta ya contestada que se
+     * eliminó) y qué líderes se le agregaron. Si a un asesor no se le quitó
+     * nada, el log solo menciona lo agregado (y viceversa).
+     */
+    private function logDetalladoPorAsesor(
+        PDO $pdo,
+        array $advisorState,
+        array $aEliminar,
+        array $detalleEliminadas,
+        array $agregadosPorAsesor
+    ): void {
+        $eliminadosPorAsesor = []; // asesorId => [['liderId'=>,'motivo'=>,'hadEncuesta'=>], ...]
+        foreach ($aEliminar as $id => $info) {
+            $eliminadosPorAsesor[$info['asesorId']][] = [
+                'liderId' => $info['liderId'],
+                'motivo' => $info['motivo'],
+                'hadEncuesta' => !empty($detalleEliminadas[$id]),
+            ];
+        }
+
+        $asesoresAfectados = array_values(array_unique(array_merge(
+            array_keys($eliminadosPorAsesor),
+            array_keys($agregadosPorAsesor)
+        )));
+        if (empty($asesoresAfectados)) {
+            return;
+        }
+
+        $liderIdsInvolucrados = [];
+        foreach ($eliminadosPorAsesor as $items) {
+            foreach ($items as $it) {
+                $liderIdsInvolucrados[] = $it['liderId'];
+            }
+        }
+        foreach ($agregadosPorAsesor as $ids) {
+            foreach ($ids as $id) {
+                $liderIdsInvolucrados[] = $id;
+            }
+        }
+
+        $nombres = $this->nombresPorUsuario($pdo, array_merge($asesoresAfectados, $liderIdsInvolucrados));
+
+        foreach ($asesoresAfectados as $asesorId) {
+            $nombreAsesor = $nombres[$asesorId] ?? $asesorId;
+            $removidos = $eliminadosPorAsesor[$asesorId] ?? [];
+            $agregados = $agregadosPorAsesor[$asesorId] ?? [];
+
+            $partes = [];
+            $huboContestadaBorrada = false;
+            $huboMotivoOficina = false;
+
+            if (!empty($removidos)) {
+                $nombresRemovidos = [];
+                foreach ($removidos as $it) {
+                    if ($it['motivo'] === 'oficina') {
+                        $huboMotivoOficina = true;
+                    }
+                    $marca = $it['hadEncuesta'] ? ' (con encuesta ya contestada, eliminada)' : '';
+                    if ($it['hadEncuesta']) {
+                        $huboContestadaBorrada = true;
+                    }
+                    $nombresRemovidos[] = ($nombres[$it['liderId']] ?? $it['liderId']) . $marca;
+                }
+                $partes[] = 'se eliminaron sus evaluaciones pendientes hacia: ' . implode(', ', $nombresRemovidos);
+            }
+
+            if (!empty($agregados)) {
+                $nombresAgregados = [];
+                foreach ($agregados as $liderId) {
+                    $nombresAgregados[] = $nombres[$liderId] ?? $liderId;
+                }
+                $partes[] = 'se agregaron nuevas evaluaciones pendientes hacia: ' . implode(', ', $nombresAgregados);
+            }
+
+            if (empty($partes)) {
+                continue;
+            }
+
+            $asesorElegible = isset($advisorState[$asesorId]);
+            if (!$asesorElegible) {
+                $encabezado = "El usuario {$nombreAsesor} ya no es elegible como asesor " .
+                    "(desactivado/eliminado, o sin rol/oficina válida).";
+            } elseif ($huboMotivoOficina) {
+                $encabezado = "El usuario {$nombreAsesor} se cambió de oficina.";
+            } elseif (!empty($removidos)) {
+                $encabezado = "Cambió la disponibilidad de líder(es) evaluados por {$nombreAsesor}.";
+            } else {
+                $encabezado = "El usuario {$nombreAsesor} fue agregado/reactivado como asesor.";
+            }
+
+            $this->log(
+                'updated',
+                'User',
+                $asesorId,
+                $nombreAsesor,
+                $huboContestadaBorrada ? 'warning' : 'success',
+                $encabezado . ' ' . implode('; ', $partes) . '.'
+            );
         }
     }
 
@@ -404,21 +606,30 @@ class CorregirAsesoresPorEvaluar implements JobDataLess
      * y en cascada elimina (soft-delete) la encuesta EncuestaLiderazgo asociada
      * (si existe) junto con sus respuestas. Solo toca lo indicado.
      *
-     * @return array{0:int,1:int} [filasEliminadas, encuestasEliminadas]
+     * @return array<string,bool> [filaId => tenía encuesta ya contestada/parcial (true/false)]
      */
     private function eliminarFilasPorEvaluarPorIds(PDO $pdo, array $filaIds): array
     {
         if (empty($filaIds)) {
-            return [0, 0];
+            return [];
         }
 
         $ph = implode(',', array_fill(0, count($filaIds), '?'));
-        $sql = "SELECT encuesta_liderazgo_id as encuestaId
+        $sql = "SELECT id, encuesta_liderazgo_id as encuestaId
                 FROM encuesta_liderazgo_asesores_por_evaluar
-                WHERE id IN ($ph) AND encuesta_liderazgo_id IS NOT NULL";
+                WHERE id IN ($ph)";
         $sth = $pdo->prepare($sql);
         $sth->execute($filaIds);
-        $encuestaIds = array_values(array_filter($sth->fetchAll(PDO::FETCH_COLUMN)));
+
+        $detalle = [];
+        $encuestaIds = [];
+        foreach ($sth->fetchAll(PDO::FETCH_ASSOC) as $f) {
+            $tieneEncuesta = !empty($f['encuestaId']);
+            $detalle[$f['id']] = $tieneEncuesta;
+            if ($tieneEncuesta) {
+                $encuestaIds[] = $f['encuestaId'];
+            }
+        }
 
         if (!empty($encuestaIds)) {
             $phE = implode(',', array_fill(0, count($encuestaIds), '?'));
@@ -433,7 +644,7 @@ class CorregirAsesoresPorEvaluar implements JobDataLess
         $pdo->prepare("UPDATE encuesta_liderazgo_asesores_por_evaluar SET deleted = 1 WHERE id IN ($ph)")
             ->execute($filaIds);
 
-        return [count($filaIds), count($encuestaIds)];
+        return $detalle;
     }
 
     /**

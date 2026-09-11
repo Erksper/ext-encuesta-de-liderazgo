@@ -1,7 +1,7 @@
 <link rel="stylesheet" type="text/css" href="client/custom/modules/encuesta-de-liderazgo/res/css/el-landing.css">
 <link rel="stylesheet" type="text/css" href="client/custom/modules/encuesta-de-liderazgo/res/css/el-periodo.css">
 
-<div class="el-page-header">
+<div class="el-page-header notranslate" translate="no">
     <div class="el-header-icon">
         <i class="fas fa-calendar-alt"></i>
     </div>
@@ -11,7 +11,7 @@
     </div>
 </div>
 
-<div class="record-container">
+<div class="record-container notranslate" translate="no">
     <div class="row">
         <div class="col-md-10 col-md-offset-1">
 
