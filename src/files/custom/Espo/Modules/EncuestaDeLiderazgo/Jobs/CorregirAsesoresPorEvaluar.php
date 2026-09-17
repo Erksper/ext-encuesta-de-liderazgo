@@ -88,7 +88,6 @@ class CorregirAsesoresPorEvaluar implements JobDataLess
 
         $resumen = [
             'lideresCreados' => 0,
-            'lideresReactivados' => 0,
             'lideresDesactivados' => 0,
             'lideresOficinaActualizada' => 0,
             'filasEliminadas' => 0,
@@ -103,7 +102,15 @@ class CorregirAsesoresPorEvaluar implements JobDataLess
             $advisorState = $this->construirEstadoAsesores($pdo);
 
             $this->sincronizarAsesoresEvaluados($pdo, $periodoId, $leaderState, $resumen);
-            $this->reconciliarParesPorEvaluar($pdo, $periodoId, $leaderState, $advisorState, $resumen);
+
+            // Para emparejar líder<->asesor usamos el estado REAL (post-sincronización,
+            // estado=Activo) de asesores_evaluados, no la elegibilidad por rol: un líder
+            // puede tener el rol y seguir siendo "elegible" pero estar desactivado a
+            // propósito desde la pantalla de edición del periodo. Ese estado manual
+            // debe respetarse y no debe recibir asesores nuevos.
+            $activeLeaderState = $this->obtenerLideresActivos($pdo, $periodoId);
+
+            $this->reconciliarParesPorEvaluar($pdo, $periodoId, $activeLeaderState, $advisorState, $resumen);
 
             $pdo->commit();
 
@@ -118,10 +125,9 @@ class CorregirAsesoresPorEvaluar implements JobDataLess
                     'Corrección Asesores Por Evaluar',
                     'success',
                     sprintf(
-                        'Líderes creados: %d | reactivados: %d | desactivados: %d | con oficina actualizada: %d ' .
+                        'Líderes creados: %d | desactivados: %d | con oficina actualizada: %d ' .
                         '|| Filas eliminadas: %d (encuestas eliminadas en cascada: %d) | Filas creadas: %d | Tiempo: %ss',
                         $resumen['lideresCreados'],
-                        $resumen['lideresReactivados'],
                         $resumen['lideresDesactivados'],
                         $resumen['lideresOficinaActualizada'],
                         $resumen['filasEliminadas'],
@@ -258,6 +264,27 @@ class CorregirAsesoresPorEvaluar implements JobDataLess
         return $this->resolverOficinasPorUsuarios($pdo, $userIds);
     }
 
+    /**
+     * Líderes cuyo registro en asesores_evaluados está, AHORA MISMO (después
+     * de sincronizarAsesoresEvaluados), en estado='Activo'. A diferencia de
+     * construirEstadoLideres (elegibilidad por rol), este respeta una
+     * desactivación manual hecha desde la pantalla de edición del periodo.
+     */
+    private function obtenerLideresActivos(PDO $pdo, string $periodoId): array
+    {
+        $sql = "SELECT asesor_encuestado_id as liderId, team_asesor_id as teamId
+                FROM encuesta_liderazgo_asesores_evaluados
+                WHERE encuesta_liderazgo_encuesta_id = ? AND deleted = 0 AND estado = 'Activo'";
+        $sth = $pdo->prepare($sql);
+        $sth->execute([$periodoId]);
+
+        $resultado = [];
+        foreach ($sth->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $resultado[$row['liderId']] = $row['teamId'];
+        }
+        return $resultado;
+    }
+
     // =========================================================
     //  Estado actual: asesores elegibles hoy -> [userId => teamId]
     //  Igual criterio que _bulkRegenerarAsesoresPorEvaluar.
@@ -328,20 +355,16 @@ class CorregirAsesoresPorEvaluar implements JobDataLess
             }
 
             if ($existente['estado'] !== 'Activo') {
-                // Estaba Inactivo y volvió a ser elegible -> reactivar.
-                $pdo->prepare("UPDATE encuesta_liderazgo_asesores_evaluados
-                                SET estado = 'Activo', team_asesor_id = ? WHERE id = ?")
-                    ->execute([$teamId, $existente['id']]);
-                $resumen['lideresReactivados']++;
-                $this->log(
-                    'updated',
-                    'User',
-                    $liderId,
-                    $nombreLider,
-                    'success',
-                    "El usuario {$nombreLider} fue reactivado como líder (oficina: {$nombreOficina})."
-                );
-            } elseif ($existente['teamId'] !== $teamId) {
+                // Está Inactivo. NO se reactiva automáticamente: pudo haberse
+                // desactivado manualmente desde la pantalla de edición del
+                // periodo (una decisión deliberada, aunque el usuario siga
+                // teniendo el rol de líder), y el job no tiene forma de
+                // distinguir eso de una desactivación por pérdida de rol.
+                // Reactivar es una acción manual, exclusiva de esa pantalla.
+                continue;
+            }
+
+            if ($existente['teamId'] !== $teamId) {
                 // Sigue Activo pero cambió de oficina -> actualizar oficina.
                 $nombreOficinaAnterior = $nombresTeams[$existente['teamId']] ?? $existente['teamId'];
                 $pdo->prepare("UPDATE encuesta_liderazgo_asesores_evaluados
