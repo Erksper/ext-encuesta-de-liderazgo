@@ -3,7 +3,6 @@
 namespace Espo\Modules\EncuestaDeLiderazgo\Controllers;
 
 use Espo\Core\Controllers\Record;
-use Espo\Modules\EncuestaDeLiderazgo\Classes\ReporteFiltro;
 
 class EncuestaLiderazgoCategoria extends Record
 {
@@ -19,7 +18,18 @@ class EncuestaLiderazgoCategoria extends Record
     // =========================================================
     private function _puedeVerReportes(): bool
     {
-        return (new ReporteFiltro($this->getEntityManager()->getPDO(), $this->getUser()))->puedeVerReportes();
+        if ($this->getUser()->isAdmin()) {
+            return true;
+        }
+
+        $pdo = $this->getEntityManager()->getPDO();
+        $sql = "SELECT COUNT(*) FROM role_user ru
+                INNER JOIN role r ON ru.role_id = r.id AND r.deleted = 0
+                WHERE ru.user_id = ? AND ru.deleted = 0
+                  AND LOWER(r.name) IN ('gerente', 'director', 'coordinador', 'casa nacional')";
+        $sth = $pdo->prepare($sql);
+        $sth->execute([$this->getUser()->get('id')]);
+        return (int) $sth->fetchColumn() > 0;
     }
 
     public function getActionGetDetalleCategoria($params, $data, $request)
@@ -41,13 +51,35 @@ class EncuestaLiderazgoCategoria extends Record
 
             $pdo = $this->getEntityManager()->getPDO();
 
-            // El alcance por rol y el filtro CLA -> oficinas viven en ReporteFiltro.
-            $filtro = (new ReporteFiltro($pdo, $this->getUser()))->construir($anio, $cla, $oficina, $usuario);
-            if (isset($filtro['error'])) {
-                return ['success' => false, 'error' => $filtro['error']];
+            $where = ['el.deleted = 0'];
+            $args = [];
+
+            // ── Mismo criterio que el dashboard: el periodo abierto no se ve
+            // en reportes hasta que se cierre. ──
+            $sqlPeriodoActivo = "SELECT id FROM encuesta_liderazgo_encuesta
+                                 WHERE deleted = 0 AND fecha_inicio <= CURDATE() AND fecha_fin >= CURDATE()
+                                 ORDER BY fecha_inicio DESC LIMIT 1";
+            $periodoActivoId = $pdo->query($sqlPeriodoActivo)->fetchColumn();
+            if ($periodoActivoId) {
+                $where[] = '(el.periodo_encuesta_id IS NULL OR el.periodo_encuesta_id != ?)';
+                $args[] = $periodoActivoId;
             }
-            $where = $filtro['where'];
-            $args = $filtro['args'];
+
+            if ($anio) {
+                $where[] = 'el.fecha BETWEEN ? AND ?';
+                $args[] = $anio . '-01-01';
+                $args[] = $anio . '-12-31';
+            }
+            if ($cla && $cla !== 'CLA0') {
+                $this->_filtroEquipo($cla, 'cla_team_id', $where, $args);
+            }
+            if ($oficina && $cla && $cla !== 'CLA0') {
+                $this->_filtroEquipo($oficina, 'oficina_team_id', $where, $args);
+            }
+            if ($usuario) {
+                $where[] = 'el.usuario_evaluado_id = ?';
+                $args[] = $usuario;
+            }
 
             $whereSql = implode(' AND ', $where);
 
@@ -113,5 +145,19 @@ class EncuestaLiderazgoCategoria extends Record
         } catch (\Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }
+    }
+
+    /**
+     * Filtro por equipo (CLA u oficina) del líder evaluado. Usa su pertenencia
+     * actual al equipo (team_user), y también acepta el valor guardado en la
+     * encuesta (encuestas cargadas por CSV), así que no depende de que
+     * cla_team_id / oficina_team_id estén llenos.
+     */
+    private function _filtroEquipo(string $teamId, string $columna, array &$where, array &$args): void
+    {
+        $where[] = "(el.$columna = ? OR EXISTS (SELECT 1 FROM team_user tu
+                     WHERE tu.user_id = el.usuario_evaluado_id AND tu.deleted = 0 AND tu.team_id = ?))";
+        $args[] = $teamId;
+        $args[] = $teamId;
     }
 }

@@ -3,7 +3,6 @@
 namespace Espo\Modules\EncuestaDeLiderazgo\Controllers;
 
 use Espo\Core\Controllers\Record;
-use Espo\Modules\EncuestaDeLiderazgo\Classes\ReporteFiltro;
 
 class EncuestaLiderazgo extends Record
 {
@@ -22,7 +21,18 @@ class EncuestaLiderazgo extends Record
     // =========================================================
     private function _puedeVerReportes(): bool
     {
-        return (new ReporteFiltro($this->getEntityManager()->getPDO(), $this->getUser()))->puedeVerReportes();
+        if ($this->getUser()->isAdmin()) {
+            return true;
+        }
+
+        $pdo = $this->getEntityManager()->getPDO();
+        $sql = "SELECT COUNT(*) FROM role_user ru
+                INNER JOIN role r ON ru.role_id = r.id AND r.deleted = 0
+                WHERE ru.user_id = ? AND ru.deleted = 0
+                  AND LOWER(r.name) IN ('gerente', 'director', 'coordinador', 'casa nacional')";
+        $sth = $pdo->prepare($sql);
+        $sth->execute([$this->getUser()->get('id')]);
+        return (int) $sth->fetchColumn() > 0;
     }
 
     public function getActionGetEstadisticas($params, $data, $request)
@@ -42,13 +52,32 @@ class EncuestaLiderazgo extends Record
             $where = ['el.deleted = 0'];
             $args = [];
 
-            // El alcance por rol y el filtro CLA -> oficinas viven en ReporteFiltro.
-            $filtro = (new ReporteFiltro($pdo, $this->getUser()))->construir($anio, $cla, $oficina, $usuario);
-            if (isset($filtro['error'])) {
-                return ['success' => false, 'error' => $filtro['error']];
+            // ── Mientras un periodo esté abierto (fecha actual dentro de su rango),
+            // sus datos no deben verse en los reportes hasta que se cierre. ──
+            $sqlPeriodoActivo = "SELECT id FROM encuesta_liderazgo_encuesta
+                                 WHERE deleted = 0 AND fecha_inicio <= CURDATE() AND fecha_fin >= CURDATE()
+                                 ORDER BY fecha_inicio DESC LIMIT 1";
+            $periodoActivoId = $pdo->query($sqlPeriodoActivo)->fetchColumn();
+            if ($periodoActivoId) {
+                $where[] = '(el.periodo_encuesta_id IS NULL OR el.periodo_encuesta_id != ?)';
+                $args[] = $periodoActivoId;
             }
-            $where = $filtro['where'];
-            $args = $filtro['args'];
+
+            if ($anio) {
+                $where[] = 'el.fecha BETWEEN ? AND ?';
+                $args[] = $anio . '-01-01';
+                $args[] = $anio . '-12-31';
+            }
+            if ($cla && $cla !== 'CLA0') {
+                $this->_filtroEquipo($cla, 'cla_team_id', $where, $args);
+            }
+            if ($oficina && $cla && $cla !== 'CLA0') {
+                $this->_filtroEquipo($oficina, 'oficina_team_id', $where, $args);
+            }
+            if ($usuario) {
+                $where[] = 'el.usuario_evaluado_id = ?';
+                $args[] = $usuario;
+            }
 
             $whereSql = implode(' AND ', $where);
 
@@ -147,82 +176,76 @@ class EncuestaLiderazgo extends Record
     }
 
     // =========================================================
-    //  GET: CLA disponibles para el filtro (todos, sin CLA0).
-    //  Gerente/Director/Coordinador también ven todos los CLA.
+    //  GET: Usuarios (líderes) evaluados en una oficina, para el
+    //  combo de usuarios de los reportes. SQL directo (no pasa por
+    //  el ACL de la entidad), con los mismos permisos y la misma
+    //  regla de periodo abierto que getEstadisticas.
+    //  Filtros: oficina (requerido), anio (opcional)
     // =========================================================
-    public function getActionGetClas($params, $data, $request)
+    public function getActionGetUsuariosEvaluados($params, $data, $request)
     {
         try {
-            $filtro = new ReporteFiltro($this->getEntityManager()->getPDO(), $this->getUser());
-            if (!$filtro->puedeVerReportes()) {
+            if (!$this->_puedeVerReportes()) {
                 return ['success' => false, 'error' => 'No tiene permisos para ver los reportes.'];
             }
-            return ['success' => true, 'data' => $filtro->clas()];
+
+            $oficina = $request->get('oficina');
+            $anio = $request->get('anio');
+            if (!$oficina) {
+                return ['success' => true, 'usuarios' => []];
+            }
+
+            $pdo = $this->getEntityManager()->getPDO();
+
+            $where = ['el.deleted = 0'];
+            $args = [];
+            $this->_filtroEquipo($oficina, 'oficina_team_id', $where, $args);
+
+            $periodoActivoId = $pdo->query(
+                "SELECT id FROM encuesta_liderazgo_encuesta
+                 WHERE deleted = 0 AND fecha_inicio <= CURDATE() AND fecha_fin >= CURDATE()
+                 ORDER BY fecha_inicio DESC LIMIT 1"
+            )->fetchColumn();
+            if ($periodoActivoId) {
+                $where[] = '(el.periodo_encuesta_id IS NULL OR el.periodo_encuesta_id != ?)';
+                $args[] = $periodoActivoId;
+            }
+            if ($anio) {
+                $where[] = 'el.fecha BETWEEN ? AND ?';
+                $args[] = $anio . '-01-01';
+                $args[] = $anio . '-12-31';
+            }
+
+            $sql = "SELECT DISTINCT u.id, u.user_name as userName, u.first_name as firstName, u.last_name as lastName
+                    FROM encuesta_liderazgo el
+                    INNER JOIN user u ON u.id = el.usuario_evaluado_id AND u.deleted = 0
+                    WHERE " . implode(' AND ', $where);
+            $sth = $pdo->prepare($sql);
+            $sth->execute($args);
+
+            $usuarios = [];
+            foreach ($sth->fetchAll(\PDO::FETCH_ASSOC) as $u) {
+                $nombre = trim(($u['firstName'] ?? '') . ' ' . ($u['lastName'] ?? ''));
+                $usuarios[] = ['id' => $u['id'], 'name' => $nombre !== '' ? $nombre : $u['userName']];
+            }
+
+            return ['success' => true, 'usuarios' => $usuarios];
         } catch (\Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }
     }
 
-    // =========================================================
-    //  GET: Oficinas de un CLA (claId). Casa Nacional/Admin ven
-    //  todas; Gerente/Director/Coordinador solo su propia oficina
-    //  (si pertenece a ese CLA).
-    // =========================================================
-    public function getActionGetOficinasByCla($params, $data, $request)
+    /**
+     * Filtro por equipo (CLA u oficina) del líder evaluado. Usa su pertenencia
+     * actual al equipo (team_user), y también acepta el valor guardado en la
+     * encuesta (encuestas cargadas por CSV), así que no depende de que
+     * cla_team_id / oficina_team_id estén llenos.
+     */
+    private function _filtroEquipo(string $teamId, string $columna, array &$where, array &$args): void
     {
-        try {
-            $filtro = new ReporteFiltro($this->getEntityManager()->getPDO(), $this->getUser());
-            if (!$filtro->puedeVerReportes()) {
-                return ['success' => false, 'error' => 'No tiene permisos para ver los reportes.'];
-            }
-            $claId = $request->get('claId');
-            if (!$claId || $claId === 'CLA0') {
-                return ['success' => true, 'data' => []];
-            }
-            return ['success' => true, 'data' => $filtro->oficinasVisiblesDeCla($claId)];
-        } catch (\Exception $e) {
-            return ['success' => false, 'error' => $e->getMessage()];
-        }
-    }
-
-    // =========================================================
-    //  GET: Líderes activos de una oficina (oficinaId) con al menos
-    //  una evaluación en el año (anio) seleccionado.
-    // =========================================================
-    public function getActionGetUsuariosByOficina($params, $data, $request)
-    {
-        try {
-            $filtro = new ReporteFiltro($this->getEntityManager()->getPDO(), $this->getUser());
-            if (!$filtro->puedeVerReportes()) {
-                return ['success' => false, 'error' => 'No tiene permisos para ver los reportes.'];
-            }
-            $oficinaId = $request->get('oficinaId');
-            if (!$oficinaId) {
-                return ['success' => true, 'data' => []];
-            }
-            if (!$filtro->puedeVerOficina($oficinaId)) {
-                return ['success' => false, 'error' => 'No tiene permisos para ver esa oficina.'];
-            }
-            return ['success' => true, 'data' => $filtro->usuariosDeOficina($oficinaId, $request->get('anio'))];
-        } catch (\Exception $e) {
-            return ['success' => false, 'error' => $e->getMessage()];
-        }
-    }
-
-    // =========================================================
-    //  GET: Años disponibles para el selector (desde los periodos
-    //  ya cerrados, no desde las encuestas individuales).
-    // =========================================================
-    public function getActionGetAnios($params, $data, $request)
-    {
-        try {
-            $filtro = new ReporteFiltro($this->getEntityManager()->getPDO(), $this->getUser());
-            if (!$filtro->puedeVerReportes()) {
-                return ['success' => false, 'error' => 'No tiene permisos para ver los reportes.'];
-            }
-            return ['success' => true, 'data' => $filtro->anios()];
-        } catch (\Exception $e) {
-            return ['success' => false, 'error' => $e->getMessage()];
-        }
+        $where[] = "(el.$columna = ? OR EXISTS (SELECT 1 FROM team_user tu
+                     WHERE tu.user_id = el.usuario_evaluado_id AND tu.deleted = 0 AND tu.team_id = ?))";
+        $args[] = $teamId;
+        $args[] = $teamId;
     }
 }

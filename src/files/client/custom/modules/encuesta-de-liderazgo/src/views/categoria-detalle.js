@@ -677,7 +677,7 @@ define('encuesta-de-liderazgo:views/categoria-detalle', ['view'], function (Dep)
             if (this.filtros.usuario) queryParams.push('usuario=' + encodeURIComponent(this.filtros.usuario));
             
             var queryString = queryParams.length > 0 ? '?' + queryParams.join('&') : '';
-            var ruta = '#Liderazgo' + queryString;
+            var ruta = '#Liderazgo/reportes' + queryString;
             
             this.getRouter().navigate(ruta, {trigger: true});
         }
