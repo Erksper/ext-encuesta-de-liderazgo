@@ -385,32 +385,19 @@ define('encuesta-de-liderazgo:views/evaluacion-general', [
         },
 
         fetchAniosDisponibles: function () {
-            return new Promise(function (resolve, reject) {
-                this.getCollectionFactory().create('EncuestaLiderazgo', function (collection) {
-                    collection.maxSize = 1000;
-                    
-                    collection.fetch().then(function () {
-                        var anios = new Set();
-                        var models = collection.models || [];
-                        
-                        models.forEach(function(model) {
-                            var fecha = model.get('fecha');
-                            if (fecha) {
-                                var anio = new Date(fecha).getFullYear();
-                                anios.add(anio);
-                            }
-                        });
-                        
-                        if (anios.size === 0) {
-                            anios.add(new Date().getFullYear());
-                        }
-                        
-                        resolve(Array.from(anios));
-                    }).catch(reject);
-                }.bind(this));
-            }.bind(this));
+            // Los años salen de los periodos ya cerrados (backend), sin límite de registros.
+            return Espo.Ajax.getRequest('EncuestaLiderazgo/action/getAnios').then(function (resp) {
+                if (!resp || !resp.success) {
+                    throw new Error((resp && resp.error) || 'Error al cargar los años');
+                }
+
+                var anios = resp.data || [];
+                if (anios.length === 0) {
+                    anios = [new Date().getFullYear()];
+                }
+                return anios;
+            });
         },
-        
         cargarUsuarioActual: function () {
             var user = this.getUser();
             this.state.usuario = user;
@@ -458,156 +445,81 @@ define('encuesta-de-liderazgo:views/evaluacion-general', [
         },
         
         cargarTodosCLAs: function () {
-            return new Promise(function (resolve, reject) {
-                this.fetchAllTeams().then(function (teams) {
-                    var claPattern = /^CLA\d+$/i;
-                    var clas = teams.filter(t => claPattern.test(t.id));
-                    
-                    var claSelect = this.$el.find('#cla-select');
-                    claSelect.html('<option value="">Seleccione un CLA</option>');
-                    
-                    var clasFiltrados = clas.filter(cla => cla.id !== 'CLA0');
-                    
-                    claSelect.append('<option value="CLA0">Territorio Nacional</option>');
-                    
-                    clasFiltrados.sort((a, b) => {
-                        var numA = parseInt(a.id.replace(/\D/g, ''));
-                        var numB = parseInt(b.id.replace(/\D/g, ''));
-                        return numA - numB;
-                    }).forEach(cla => {
-                        claSelect.append(`<option value="${cla.id}">${cla.name || cla.id}</option>`);
-                    });
-                    
-                    resolve();
-                    
-                }.bind(this)).catch(function(error) {
-                    this.$el.find('#cla-select').html('<option value="">Error al cargar</option>');
-                    resolve();
-                }.bind(this));
-            }.bind(this));
+            var self = this;
+            var claSelect = this.$el.find('#cla-select');
+
+            // El backend decide qué CLA se muestran (todos los roles con acceso ven todos).
+            return Espo.Ajax.getRequest('EncuestaLiderazgo/action/getClas').then(function (resp) {
+                if (!resp || !resp.success) {
+                    throw new Error((resp && resp.error) || 'Error al cargar CLAs');
+                }
+
+                claSelect.html('<option value="">Seleccione un CLA</option>');
+                claSelect.append('<option value="CLA0">Territorio Nacional</option>');
+
+                (resp.data || []).forEach(function (cla) {
+                    claSelect.append('<option value="' + cla.id + '">' + self.escapeHtml(cla.name || cla.id) + '</option>');
+                });
+            }).catch(function () {
+                claSelect.html('<option value="">Error al cargar</option>');
+            });
         },
         
         cargarCLAsUsuario: function () {
-            return new Promise(function (resolve, reject) {
-                var claSelect = this.$el.find('#cla-select');
-                
-                if (!this.state.usuario || !this.state.usuario.teamsIds) {
-                    claSelect.html('<option value="">Sin equipos asignados</option>');
-                    resolve();
-                    return;
-                }
-                
-                var teamsIds = this.state.usuario.teamsIds;
-                var claPattern = /^CLA\d+$/i;
-                var claId = teamsIds.find(id => claPattern.test(id));
-                
-                claSelect.html('<option value="">Seleccione un CLA</option>');
-                
-                claSelect.append('<option value="CLA0">Territorio Nacional</option>');
-                
-                if (!this.state.esCasaNacional && claId) {
-                    var teamName = this.state.usuario.teamsNames[claId] || claId;
-                    claSelect.append(`<option value="${claId}">${teamName}</option>`);
-                } else if (this.state.esCasaNacional) {
-                    this.cargarTodosCLAs().then(resolve);
-                    return;
-                }
-                
-                resolve();
-            }.bind(this));
+            // Gerente/Director/Coordinador también ven Territorio Nacional y todos los CLA.
+            return this.cargarTodosCLAs();
         },
         
         cargarOficinasPorCLA: function (claId) {
-            var oficinaSelect = this.$el.find('#oficina-select');
             var self = this;
+            var oficinaSelect = this.$el.find('#oficina-select');
 
-            // Gerente/Director/Coordinador/Asesor: solo ve su propia oficina
-            if (!this.state.esCasaNacional && (this.esGerenteODirector || this.rolUsuario === 'Usuario')) {
-                var claPattern2 = /^CLA\d+$/i;
-                var teamsIds2   = (this.state.usuario && this.state.usuario.teamsIds) || [];
-                var teamsNames2 = (this.state.usuario && this.state.usuario.teamsNames) || {};
-                var miOficinaId = teamsIds2.find(function (id) {
-                    return !claPattern2.test(id) && id.toLowerCase() !== 'venezuela';
-                });
-
-                oficinaSelect.html('<option value="">Todas las oficinas</option>');
-                if (miOficinaId) {
-                    var miOficinaNombre = teamsNames2[miOficinaId] || miOficinaId;
-                    if (miOficinaNombre.toLowerCase().indexOf('venezuela') === -1) {
-                        oficinaSelect.append('<option value="' + miOficinaId + '">' + miOficinaNombre + '</option>');
-                    }
+            // El backend limita las oficinas según el rol: Casa Nacional ve todas las
+            // del CLA; Gerente/Director/Coordinador solo la suya (si es de ese CLA).
+            return Espo.Ajax.getRequest('EncuestaLiderazgo/action/getOficinasByCla', { claId: claId }).then(function (resp) {
+                if (!resp || !resp.success) {
+                    throw new Error((resp && resp.error) || 'Error al cargar oficinas');
                 }
-                oficinaSelect.prop('disabled', false);
-                return Promise.resolve();
-            }
 
-            // Casa Nacional: ve todas las oficinas del CLA
-            return Promise.all([
-                this.fetchAllTeams(),
-                this.fetchUsuariosPorCLA(claId)
-            ]).then(function ([teams, usuariosConCLA]) {
-                var claPattern = /^CLA\d+$/i;
-                var oficinasIds = new Set();
-                
-                usuariosConCLA.forEach(usuario => {
-                    var teamsIds = usuario.teamsIds || [];
-                    teamsIds.forEach(teamId => {
-                        if (!claPattern.test(teamId) && teamId.toLowerCase() !== 'venezuela') {
-                            oficinasIds.add(teamId);
-                        }
-                    });
-                });
-                
-                // Excluir oficinas cuyo nombre contenga "venezuela"
-                var oficinas = teams.filter(function (t) {
-                    return oficinasIds.has(t.id) &&
-                           (t.name || '').toLowerCase().indexOf('venezuela') === -1;
-                });
-                
                 oficinaSelect.html('<option value="">Todas las oficinas</option>');
-                oficinas.forEach(oficina => {
-                    oficinaSelect.append(`<option value="${oficina.id}">${oficina.name || oficina.id}</option>`);
+                (resp.data || []).forEach(function (oficina) {
+                    oficinaSelect.append('<option value="' + oficina.id + '">' + self.escapeHtml(oficina.name || oficina.id) + '</option>');
                 });
-                
+
                 oficinaSelect.prop('disabled', false);
-            }.bind(this)).catch(function (error) {
+            }).catch(function () {
                 oficinaSelect.html('<option value="">Error al cargar</option>');
             });
         },
         
         cargarUsuariosPorOficina: function (oficinaId) {
-            var usuarioSelect = this.$el.find('#usuario-select');
             var self = this;
-            
-            return this.fetchEncuestasPorOficina(oficinaId).then(function (encuestas) {
-                var usuariosIds = new Set();
-                encuestas.forEach(enc => {
-                    if (enc.usuarioEvaluadoId) {
-                        usuariosIds.add(enc.usuarioEvaluadoId);
-                    }
-                });
-                
-                return this.fetchUsuariosPorIds(Array.from(usuariosIds));
-            }.bind(this)).then(function (usuarios) {
-                // Filtrar usuarios cuyo nombre contenga "por la casa" (case-insensitive)
-                var usuariosFiltrados = usuarios.filter(function (u) {
-                    return (u.name || '').toLowerCase().indexOf('por la casa') === -1;
-                });
+            var usuarioSelect = this.$el.find('#usuario-select');
 
-                // Si es asesor (no CN, no GDC): solo se ve a sí mismo
-                if (!self.state.esCasaNacional && !self.esGerenteODirector) {
-                    usuariosFiltrados = usuariosFiltrados.filter(function (u) {
-                        return u.id === self.usuarioActualId;
-                    });
+            // Solo líderes activos de la oficina con al menos una evaluación en el año seleccionado.
+            return Espo.Ajax.getRequest('EncuestaLiderazgo/action/getUsuariosByOficina', {
+                oficinaId: oficinaId,
+                anio: this.state.fechaSeleccionada || ''
+            }).then(function (resp) {
+                if (!resp || !resp.success) {
+                    throw new Error((resp && resp.error) || 'Error al cargar usuarios');
+                }
+
+                var usuarios = resp.data || [];
+
+                if (usuarios.length === 0) {
+                    usuarioSelect.html('<option value="">Sin líderes evaluados en este periodo</option>');
+                    usuarioSelect.prop('disabled', true);
+                    return;
                 }
 
                 usuarioSelect.html('<option value="">Todos los usuarios</option>');
-                usuariosFiltrados.sort((a, b) => (a.name || '').localeCompare(b.name || '')).forEach(usuario => {
-                    usuarioSelect.append(`<option value="${usuario.id}">${usuario.name}</option>`);
+                usuarios.forEach(function (usuario) {
+                    usuarioSelect.append('<option value="' + usuario.id + '">' + self.escapeHtml(usuario.name) + '</option>');
                 });
-                
+
                 usuarioSelect.prop('disabled', false);
-            }.bind(this)).catch(function (error) {
+            }).catch(function () {
                 usuarioSelect.html('<option value="">Error al cargar</option>');
             });
         },
