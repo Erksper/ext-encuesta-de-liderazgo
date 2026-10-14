@@ -1,6 +1,6 @@
 {
   "name": "espocrm-ext-encuesta-de-liderazgo",
-  "version": "2.3.2",
+  "version": "2.3.3",
   "description": "",
   "scripts": {
     "sa": "node build --copy && node build --composer-install && php site/vendor/bin/phpstan",
