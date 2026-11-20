@@ -14,7 +14,7 @@ define('encuesta-de-liderazgo:views/landing', ['view'], function (View) {
                 this.getRouter().navigate(url, {trigger: true});
             },
             'click [data-action="aperturaEspecial"]': function () {
-                this.getRouter().navigate('#Liderazgo/apertura-especial', {trigger: true});
+                this.getRouter().navigate('#Liderazgo/aperturaEspecial', {trigger: true});
             },
             'click [data-action="contestarEncuesta"]': function () {
                 this.getRouter().navigate('#Liderazgo/encuesta', {trigger: true});
