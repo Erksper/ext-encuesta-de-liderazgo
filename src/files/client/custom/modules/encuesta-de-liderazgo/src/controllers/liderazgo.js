@@ -22,6 +22,12 @@ define('encuesta-de-liderazgo:controllers/liderazgo', ['controllers/base'], func
             });
         },
 
+        actionAperturaEspecial: function () {
+            this.main('encuesta-de-liderazgo:views/apertura-especial', {
+                scope: 'Liderazgo'
+            });
+        },
+
         actionEncuesta: function (options) {
             this.main('encuesta-de-liderazgo:views/mis-lideres', {
                 scope: 'Liderazgo'

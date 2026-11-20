@@ -1,0 +1,29 @@
+{
+    "fields": {
+        "name": {"type": "varchar", "required": false, "trim": true, "maxLength": 255},
+        "encuestaLiderazgoEncuesta": {"type": "link", "entity": "EncuestaLiderazgoEncuesta", "required": true},
+        "fechaInicio": {"type": "date", "required": true},
+        "fechaFin": {"type": "date", "required": true},
+        "usuarioCreador": {"type": "link", "entity": "User"},
+        "createdAt": {"type": "datetime", "readOnly": true},
+        "modifiedAt": {"type": "datetime", "readOnly": true},
+        "createdBy": {"type": "link", "entity": "User", "readOnly": true},
+        "modifiedBy": {"type": "link", "entity": "User", "readOnly": true}
+    },
+    "links": {
+        "encuestaLiderazgoEncuesta": {"type": "belongsTo", "entity": "EncuestaLiderazgoEncuesta"},
+        "usuarioCreador": {"type": "belongsTo", "entity": "User"},
+        "oficinas": {
+            "type": "hasMany",
+            "entity": "EncuestaLiderazgoPeriodoEspecialOficina",
+            "foreign": "periodoEspecial"
+        },
+        "createdBy": {"type": "belongsTo", "entity": "User"},
+        "modifiedBy": {"type": "belongsTo", "entity": "User"}
+    },
+    "collection": {"orderBy": "createdAt", "order": "desc"},
+    "indexes": {
+        "encuestaLiderazgoEncuesta": {"columns": ["encuesta_liderazgo_encuesta_id", "deleted"]},
+        "fechas": {"columns": ["fecha_inicio", "fecha_fin", "deleted"]}
+    }
+}

@@ -5,6 +5,8 @@
         "EncuestaLiderazgoCategoria": "Categoría Encuesta",
         "EncuestaLiderazgoPregunta": "Pregunta Encuesta",
         "EncuestaLiderazgoRespuesta": "Respuesta Encuesta",
+        "EncuestaLiderazgoPeriodoEspecial": "Apertura especial de encuesta",
+        "EncuestaLiderazgoPeriodoEspecialOficina": "Oficina en apertura especial",
         "Liderazgo": "Liderazgo"
     },
     "fieldLabels": {

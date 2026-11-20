@@ -32,6 +32,13 @@ define('encuesta-de-liderazgo:views/mis-lideres', ['view'], function (View) {
                     return;
                 }
 
+                if (resp.tipoPeriodo === 'especial') {
+                    this.$el.find('#el-especial-aviso').html(
+                        '<i class="fas fa-door-open"></i> Apertura especial de tu oficina hasta <strong>' +
+                        Handlebars.Utils.escapeExpression(this.getDateTime().toDisplayDate(resp.fechaFin)) + '</strong>.'
+                    ).show();
+                }
+
                 if (!resp.data || !resp.data.length) {
                     this.$container.html(
                         '<div class="el-lideres-empty">' +

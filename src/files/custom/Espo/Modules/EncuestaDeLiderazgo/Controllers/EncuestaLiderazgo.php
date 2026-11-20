@@ -3,6 +3,7 @@
 namespace Espo\Modules\EncuestaDeLiderazgo\Controllers;
 
 use Espo\Core\Controllers\Record;
+use Espo\Modules\EncuestaDeLiderazgo\Classes\PeriodoResolver;
 
 class EncuestaLiderazgo extends Record
 {
@@ -54,14 +55,12 @@ class EncuestaLiderazgo extends Record
 
             // ── Mientras un periodo esté abierto (fecha actual dentro de su rango),
             // sus datos no deben verse en los reportes hasta que se cierre. ──
-            $sqlPeriodoActivo = "SELECT id FROM encuesta_liderazgo_encuesta
-                                 WHERE deleted = 0 AND fecha_inicio <= CURDATE() AND fecha_fin >= CURDATE()
-                                 ORDER BY fecha_inicio DESC LIMIT 1";
-            $periodoActivoId = $pdo->query($sqlPeriodoActivo)->fetchColumn();
-            if ($periodoActivoId) {
-                $where[] = '(el.periodo_encuesta_id IS NULL OR el.periodo_encuesta_id != ?)';
-                $args[] = $periodoActivoId;
+            // También se oculta, por oficina, lo que esté en apertura especial vigente.
+            list($condOcultar, $argsOcultar) = (new PeriodoResolver($pdo))->condicionesOcultarEnReportes('el');
+            foreach ($condOcultar as $c) {
+                $where[] = $c;
             }
+            $args = array_merge($args, $argsOcultar);
 
             if ($anio) {
                 $where[] = 'el.fecha BETWEEN ? AND ?';
@@ -201,15 +200,12 @@ class EncuestaLiderazgo extends Record
             $args = [];
             $this->_filtroEquipo($oficina, 'oficina_team_id', $where, $args);
 
-            $periodoActivoId = $pdo->query(
-                "SELECT id FROM encuesta_liderazgo_encuesta
-                 WHERE deleted = 0 AND fecha_inicio <= CURDATE() AND fecha_fin >= CURDATE()
-                 ORDER BY fecha_inicio DESC LIMIT 1"
-            )->fetchColumn();
-            if ($periodoActivoId) {
-                $where[] = '(el.periodo_encuesta_id IS NULL OR el.periodo_encuesta_id != ?)';
-                $args[] = $periodoActivoId;
+            // También se oculta, por oficina, lo que esté en apertura especial vigente.
+            list($condOcultar, $argsOcultar) = (new PeriodoResolver($pdo))->condicionesOcultarEnReportes('el');
+            foreach ($condOcultar as $c) {
+                $where[] = $c;
             }
+            $args = array_merge($args, $argsOcultar);
             if ($anio) {
                 $where[] = 'el.fecha BETWEEN ? AND ?';
                 $args[] = $anio . '-01-01';

@@ -4,6 +4,7 @@ namespace Espo\Modules\EncuestaDeLiderazgo\Jobs;
 
 use Espo\Core\Job\JobDataLess;
 use Espo\ORM\EntityManager;
+use Espo\Modules\EncuestaDeLiderazgo\Classes\PeriodoResolver;
 use Espo\Modules\EncuestaDeLiderazgo\Traits\Loggable;
 use PDO;
 
@@ -29,6 +30,10 @@ use PDO;
  *
  * Nada más del periodo se borra ni se toca (el registro de
  * EncuestaLiderazgoEncuesta permanece intacto).
+ *
+ * Aperturas especiales: las oficinas con una apertura especial vigente sobre un
+ * periodo se EXCLUYEN de la anonimización de ese periodo (sus filas se están usando
+ * para contestar). Cuando la apertura termina, la siguiente corrida las anonimiza.
  *
  * Para no ejecutar trabajo de más en cada corrida: primero se filtran
  * los periodos candidatos por fecha, y de esos solo se procesan los que
@@ -87,6 +92,37 @@ class AnonimizarPeriodosVencidos implements JobDataLess
 
     private function anonimizarPeriodo(PDO $pdo, string $periodoId, ?string $periodoNombre): void
     {
+        // Oficinas con apertura especial vigente sobre este periodo: no se tocan todavía.
+        $abiertas = (new PeriodoResolver($pdo))->getEspecialesActivos(null, $periodoId);
+        $teamsAbiertos = array_values(array_unique(array_column($abiertas, 'teamId')));
+
+        $excEncuestas = '';
+        $argsEncuestas = [];
+        $excPorEvaluar = '';
+        $argsPorEvaluar = [];
+        $excEvaluados = '';
+        $argsEvaluados = [];
+
+        if (!empty($teamsAbiertos)) {
+            $ph = implode(',', array_fill(0, count($teamsAbiertos), '?'));
+
+            $excEncuestas = " AND NOT (COALESCE(oficina_team_id, '') IN ($ph)
+                OR (oficina_team_id IS NULL AND COALESCE(usuario_evaluado_id IN (
+                    SELECT asesor_encuestado_id FROM encuesta_liderazgo_asesores_evaluados
+                    WHERE encuesta_liderazgo_encuesta_id = ? AND team_asesor_id IN ($ph) AND deleted = 0
+                ), 0)))";
+            $argsEncuestas = array_merge($teamsAbiertos, [$periodoId], $teamsAbiertos);
+
+            $excPorEvaluar = " AND asesor_encuestado_id NOT IN (
+                SELECT asesor_encuestado_id FROM encuesta_liderazgo_asesores_evaluados
+                WHERE encuesta_liderazgo_encuesta_id = ? AND team_asesor_id IN ($ph) AND deleted = 0
+            )";
+            $argsPorEvaluar = array_merge([$periodoId], $teamsAbiertos);
+
+            $excEvaluados = " AND (team_asesor_id IS NULL OR team_asesor_id NOT IN ($ph))";
+            $argsEvaluados = $teamsAbiertos;
+        }
+
         $pdo->beginTransaction();
 
         try {
@@ -96,27 +132,33 @@ class AnonimizarPeriodosVencidos implements JobDataLess
                 "UPDATE encuesta_liderazgo
                  SET usuario_id = NULL, created_by_id = NULL, modified_by_id = NULL
                  WHERE periodo_encuesta_id = ?
-                   AND (usuario_id IS NOT NULL OR created_by_id IS NOT NULL OR modified_by_id IS NOT NULL)"
+                   AND (usuario_id IS NOT NULL OR created_by_id IS NOT NULL OR modified_by_id IS NOT NULL)" .
+                $excEncuestas
             );
-            $sth->execute([$periodoId]);
+            $sth->execute(array_merge([$periodoId], $argsEncuestas));
             $encuestasAnonimizadas = $sth->rowCount();
 
             // 2) Borrado físico del bookkeeping que vincula evaluador <-> líder.
             $sth = $pdo->prepare(
                 "DELETE FROM encuesta_liderazgo_asesores_por_evaluar
-                 WHERE encuesta_liderazgo_encuesta_id = ?"
+                 WHERE encuesta_liderazgo_encuesta_id = ?" . $excPorEvaluar
             );
-            $sth->execute([$periodoId]);
+            $sth->execute(array_merge([$periodoId], $argsPorEvaluar));
             $filasBorradas = $sth->rowCount();
 
             $sth = $pdo->prepare(
                 "DELETE FROM encuesta_liderazgo_asesores_evaluados
-                 WHERE encuesta_liderazgo_encuesta_id = ?"
+                 WHERE encuesta_liderazgo_encuesta_id = ?" . $excEvaluados
             );
-            $sth->execute([$periodoId]);
+            $sth->execute(array_merge([$periodoId], $argsEvaluados));
             $evaluadosBorrados = $sth->rowCount();
 
             $pdo->commit();
+
+            // Con oficinas excluidas y nada que anonimizar, no se registra (se repite en cada corrida).
+            if (!empty($teamsAbiertos) && $encuestasAnonimizadas === 0 && $filasBorradas === 0 && $evaluadosBorrados === 0) {
+                return;
+            }
 
             $this->log(
                 'info',

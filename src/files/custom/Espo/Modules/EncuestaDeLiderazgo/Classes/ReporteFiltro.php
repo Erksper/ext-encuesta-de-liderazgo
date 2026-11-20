@@ -196,11 +196,11 @@ class ReporteFiltro
         $cond = ['el.deleted = 0', 'el.usuario_evaluado_id = u.id', 'el.oficina_team_id = ?'];
         $args = [$oficinaId];
 
-        $periodoActivoId = $this->periodoActivoId();
-        if ($periodoActivoId) {
-            $cond[] = '(el.periodo_encuesta_id IS NULL OR el.periodo_encuesta_id != ?)';
-            $args[] = $periodoActivoId;
+        list($condOcultar, $argsOcultar) = (new PeriodoResolver($this->pdo))->condicionesOcultarEnReportes('el');
+        foreach ($condOcultar as $c) {
+            $cond[] = $c;
         }
+        $args = array_merge($args, $argsOcultar);
         if ($anio) {
             $cond[] = 'el.fecha BETWEEN ? AND ?';
             $args[] = $anio . '-01-01';
@@ -236,11 +236,11 @@ class ReporteFiltro
         $where = ['el.deleted = 0'];
         $args = [];
 
-        $periodoActivoId = $this->periodoActivoId();
-        if ($periodoActivoId) {
-            $where[] = '(el.periodo_encuesta_id IS NULL OR el.periodo_encuesta_id != ?)';
-            $args[] = $periodoActivoId;
+        list($condOcultar, $argsOcultar) = (new PeriodoResolver($this->pdo))->condicionesOcultarEnReportes('el');
+        foreach ($condOcultar as $c) {
+            $where[] = $c;
         }
+        $args = array_merge($args, $argsOcultar);
 
         if ($anio) {
             $where[] = 'el.fecha BETWEEN ? AND ?';

@@ -13,6 +13,9 @@ define('encuesta-de-liderazgo:views/landing', ['view'], function (View) {
                 }
                 this.getRouter().navigate(url, {trigger: true});
             },
+            'click [data-action="aperturaEspecial"]': function () {
+                this.getRouter().navigate('#Liderazgo/apertura-especial', {trigger: true});
+            },
             'click [data-action="contestarEncuesta"]': function () {
                 this.getRouter().navigate('#Liderazgo/encuesta', {trigger: true});
             },
@@ -33,6 +36,8 @@ define('encuesta-de-liderazgo:views/landing', ['view'], function (View) {
             this.puedeVerPendientes = false;
             this.periodoActivo = false;
             this.periodoId = null;
+            this.especialesActivosTotal = 0;
+            this.especialUsuario = null;
             this.fechaInicioDisplay = null;
             this.fechaFinDisplay = null;
 
@@ -57,7 +62,37 @@ define('encuesta-de-liderazgo:views/landing', ['view'], function (View) {
             }.bind(this));
         },
 
+        // El periodo activo lo resuelve el servidor (misma fecha y misma regla que el resto del módulo).
         verificarPeriodoActivo: function () {
+            Espo.Ajax.getRequest('EncuestaLiderazgoPeriodoEspecial/action/estado').then(function (resp) {
+                if (!resp || !resp.success) {
+                    this.verificarPeriodoActivoLegacy();
+                    return;
+                }
+
+                var regular = resp.periodoRegular;
+                this.periodoActivo = !!regular;
+
+                if (regular) {
+                    this.periodoId = regular.id;
+                    this.fechaInicioDisplay = this.getDateTime().toDisplayDate(regular.fechaInicio);
+                    this.fechaFinDisplay = this.getDateTime().toDisplayDate(regular.fechaFin);
+                }
+
+                this.especialesActivosTotal = (resp.especialesActivos || []).length;
+
+                // Apertura especial vigente en la oficina del usuario (solo si no hay periodo regular).
+                var efectivo = resp.periodoEfectivo;
+                if (efectivo && efectivo.tipo === 'especial') {
+                    this.especialUsuario = efectivo;
+                }
+                this.wait(false);
+            }.bind(this)).catch(function () {
+                this.verificarPeriodoActivoLegacy();
+            }.bind(this));
+        },
+
+        verificarPeriodoActivoLegacy: function () {
             this.getCollectionFactory().create('EncuestaLiderazgoEncuesta', function (collection) {
                 collection.fetch({
                     data: {
@@ -97,6 +132,11 @@ define('encuesta-de-liderazgo:views/landing', ['view'], function (View) {
                 puedeVerReportes: this.puedeVerReportes,
                 puedeVerPendientes: this.puedeVerPendientes,
                 periodoActivo: this.periodoActivo,
+                puedeAbrirEspecial: this.esCasaNacional && !this.periodoActivo,
+                puedeContestarEspecial: this.esAsesor && !this.periodoActivo && !!this.especialUsuario,
+                especialFinDisplay: this.especialUsuario ? this.getDateTime().toDisplayDate(this.especialUsuario.fechaFin) : null,
+                hayAperturasActivas: this.esCasaNacional && !this.periodoActivo && this.especialesActivosTotal > 0,
+                especialesActivosTotal: this.especialesActivosTotal,
                 fechaInicioDisplay: this.fechaInicioDisplay,
                 fechaFinDisplay: this.fechaFinDisplay
             };

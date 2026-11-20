@@ -1,0 +1,34 @@
+{
+    "fields": {
+        "name": {"type": "varchar", "required": false, "trim": true, "maxLength": 255},
+        "periodoEspecial": {"type": "link", "entity": "EncuestaLiderazgoPeriodoEspecial", "required": true},
+        "encuestaLiderazgoEncuesta": {"type": "link", "entity": "EncuestaLiderazgoEncuesta", "required": true},
+        "teamOficina": {"type": "link", "entity": "Team", "required": true},
+        "fechaInicio": {"type": "date", "required": true},
+        "fechaFin": {"type": "date", "required": true},
+        "estado": {"type": "enum", "options": ["activo", "cerrado", "cancelado"], "default": "activo"},
+        "cerradoEn": {"type": "datetime", "required": false},
+        "motivoCierre": {"type": "varchar", "required": false, "maxLength": 255},
+        "encuestasCompletasEliminadas": {"type": "int", "default": 0},
+        "encuestasIncompletasEliminadas": {"type": "int", "default": 0},
+        "fechaUltimoEnvioGeneral": {"type": "datetime", "required": false},
+        "createdAt": {"type": "datetime", "readOnly": true},
+        "modifiedAt": {"type": "datetime", "readOnly": true}
+    },
+    "links": {
+        "periodoEspecial": {
+            "type": "belongsTo",
+            "entity": "EncuestaLiderazgoPeriodoEspecial",
+            "foreign": "oficinas"
+        },
+        "encuestaLiderazgoEncuesta": {"type": "belongsTo", "entity": "EncuestaLiderazgoEncuesta"},
+        "teamOficina": {"type": "belongsTo", "entity": "Team"}
+    },
+    "collection": {"orderBy": "createdAt", "order": "desc"},
+    "indexes": {
+        "periodoEspecial": {"columns": ["periodo_especial_id", "deleted"]},
+        "oficinaEstado": {"columns": ["team_oficina_id", "estado", "deleted"]},
+        "periodoEstado": {"columns": ["encuesta_liderazgo_encuesta_id", "estado", "deleted"]},
+        "estadoFechaFin": {"columns": ["estado", "fecha_fin", "deleted"]}
+    }
+}

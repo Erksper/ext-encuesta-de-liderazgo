@@ -27,6 +27,25 @@
             </div>
             {{/if}}
 
+            {{#if puedeContestarEspecial}}
+            <div class="el-periodo-band">
+                <i class="fas fa-door-open"></i>
+                Apertura especial para tu oficina hasta <strong>{{especialFinDisplay}}</strong>
+                <p class="el-anonimato-texto">
+                    <i class="fas fa-user-secret"></i>
+                    Tu oficina volvió a abrir la encuesta. Selecciona un líder en la siguiente ventana para responder
+                    su evaluación de manera totalmente anónima.
+                </p>
+            </div>
+            {{/if}}
+
+            {{#if hayAperturasActivas}}
+            <div class="el-periodo-band">
+                <i class="fas fa-door-open"></i>
+                Apertura especial activa en <strong>{{especialesActivosTotal}}</strong> oficina(s).
+            </div>
+            {{/if}}
+
             <div class="el-main-card">
                 <div class="el-main-card-body">
 
@@ -61,6 +80,18 @@
                         {{#if esCasaNacional}}
                         <button class="el-btn" data-action="crearEditarPeriodo">
                             <i class="fas fa-plus-circle"></i> Crear Periodo
+                        </button>
+                        {{/if}}
+
+                        {{#if puedeContestarEspecial}}
+                        <button class="el-btn" data-action="contestarEncuesta">
+                            <i class="fas fa-clipboard-list"></i> Contestar Encuesta
+                        </button>
+                        {{/if}}
+
+                        {{#if puedeAbrirEspecial}}
+                        <button class="el-btn" data-action="aperturaEspecial">
+                            <i class="fas fa-door-open"></i> Apertura Especial
                         </button>
                         {{/if}}
 

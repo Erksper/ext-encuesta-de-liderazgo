@@ -6,6 +6,7 @@ use Espo\Core\Controllers\Record;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Modules\EncuestaDeLiderazgo\Classes\PeriodoResolver;
 
 class EncuestaLiderazgoAsesoresPorEvaluar extends Record
 {
@@ -23,17 +24,26 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
             $userId = $this->getUser()->get('id');
             $pdo = $this->getEntityManager()->getPDO();
 
-            $sqlPeriodo = "SELECT id, fecha_inicio as fechaInicio, fecha_fin as fechaFin
-                           FROM encuesta_liderazgo_encuesta
-                           WHERE deleted = 0 AND fecha_inicio <= CURDATE() AND fecha_fin >= CURDATE()
-                           ORDER BY fecha_inicio DESC
-                           LIMIT 1";
-            $sth = $pdo->prepare($sqlPeriodo);
-            $sth->execute();
-            $periodo = $sth->fetch(\PDO::FETCH_ASSOC);
+            // Periodo que puede contestar este usuario: el regular activo o, si no hay,
+            // la apertura especial vigente de su oficina.
+            $efectivo = (new PeriodoResolver($pdo))->getPeriodoEfectivoParaUsuario($userId);
 
-            if (!$periodo) {
+            if (!$efectivo) {
                 return ['success' => true, 'periodoActivo' => false, 'data' => []];
+            }
+
+            $periodo = [
+                'id' => $efectivo['periodoId'],
+                'fechaInicio' => $efectivo['fechaInicio'],
+                'fechaFin' => $efectivo['fechaFin'],
+            ];
+
+            // En apertura especial solo se ven los líderes de la oficina abierta.
+            $filtroOficina = '';
+            $argsOficina = [];
+            if ($efectivo['tipo'] === 'especial') {
+                $filtroOficina = 'AND ae.team_asesor_id = ?';
+                $argsOficina[] = $efectivo['teamId'];
             }
 
             $sql = "SELECT ape.id as id, ape.evaluado as estado, ae.team_asesor_id as oficinaId,
@@ -48,9 +58,10 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
                       AND ape.encuesta_liderazgo_encuesta_id = ?
                       AND ape.asesor_asignado_id = ?
                       AND ape.evaluado != 'no_aplica'
+                      $filtroOficina
                     ORDER BY FIELD(ape.evaluado, 'parcial', 'sin_evaluar', 'evaluado'), u.first_name, u.last_name";
             $sth = $pdo->prepare($sql);
-            $sth->execute([$periodo['id'], $userId]);
+            $sth->execute(array_merge([$periodo['id'], $userId], $argsOficina));
             $rows = $sth->fetchAll(\PDO::FETCH_ASSOC);
 
             $oficinasEspeciales = $this->_obtenerOficinasEspecialesPorPeriodo($periodo['id']);
@@ -95,6 +106,8 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
                 'success' => true,
                 'periodoActivo' => true,
                 'periodoId' => $periodo['id'],
+                'tipoPeriodo' => $efectivo['tipo'],
+                'fechaFin' => $periodo['fechaFin'],
                 'data' => $data,
             ];
         } catch (\Exception $e) {
@@ -315,6 +328,12 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
             $entityManager = $this->getEntityManager();
             $pdo = $entityManager->getPDO();
 
+            // Sin periodo regular activo: se envía a las oficinas con apertura especial vigente.
+            $contexto = $this->_contextoPeriodo();
+            if ($contexto && $contexto['tipo'] === 'especial') {
+                return $this->_enviarMensajeMasivoEspecial($contexto['aperturas']);
+            }
+
             $periodo = $this->_obtenerPeriodoActivoEntidad();
             if (!$periodo) {
                 throw new BadRequest('No hay un periodo activo.');
@@ -339,16 +358,7 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
             $sth->execute([$periodo->get('id')]);
             $userIds = $sth->fetchAll(\PDO::FETCH_COLUMN);
 
-            // ==========================================================
-            // === SOLO PRUEBAS: quitar este bloque para producción =====
-            // Reemplaza la lista real por un puñado de IDs de prueba.
-            $userIds = [
-                'ID_DE_PRUEBA_1',
-                'ID_DE_PRUEBA_2',
-                'ID_DE_PRUEBA_3',
-            ];
-            // === FIN BLOQUE DE PRUEBAS =================================
-            // ==========================================================
+            $userIds = $this->_aplicarModoPruebaDestinatarios($userIds);
 
             $ahora = date('Y-m-d H:i:s');
             $enviados = 0;
@@ -417,17 +427,18 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
                 throw new BadRequest('No se indicó el asesor a notificar.');
             }
 
-            $periodo = $this->_obtenerPeriodoActivoEntidad();
-            if (!$periodo) {
+            // Periodo regular activo o apertura especial vigente en la oficina de ese asesor.
+            $objetivo = $this->_objetivoMensajeIndividual((string) $userId);
+            if (!$objetivo) {
                 throw new BadRequest('No hay un periodo activo.');
             }
 
-            if (!$periodo->get('fechaUltimoEnvioGeneral')) {
+            if (!$objetivo['generalEnviado']) {
                 throw new BadRequest('Primero hay que enviar el mensaje general al menos una vez.');
             }
 
             $registro = $this->getEntityManager()->getRDBRepository('EncuestaLiderazgoMensajeEvaluador')
-                ->where(['encuestaLiderazgoEncuestaId' => $periodo->get('id'), 'usuarioId' => $userId])
+                ->where(['encuestaLiderazgoEncuestaId' => $objetivo['periodoId'], 'usuarioId' => $userId])
                 ->findOne();
 
             $minutosRestantes = $this->_minutosRestantes(
@@ -448,7 +459,7 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
                 throw new BadRequest('El teléfono de este asesor no es válido o no está registrado.');
             }
 
-            $fechaFinFormateada = date('Y/m/d', strtotime($periodo->get('fechaFin')));
+            $fechaFinFormateada = date('Y/m/d', strtotime($objetivo['fechaFin']));
             $resultado = $this->_enviarWhatsapp(
                 $telefono,
                 'amable_recordatorio_evaluacin_de_liderazgo_c21',
@@ -460,7 +471,7 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
             }
 
             $ahora = date('Y-m-d H:i:s');
-            $this->_actualizarFechaMensajeIndividual($periodo->get('id'), $userId, $ahora);
+            $this->_actualizarFechaMensajeIndividual($objetivo['periodoId'], $userId, $ahora);
 
             return ['success' => true, 'fechaUltimoEnvio' => $ahora];
         } catch (Forbidden $e) {
@@ -470,6 +481,235 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
         } catch (\Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }
+    }
+
+    // =========================================================
+    //  Contexto de periodo para pendientes y mensajes:
+    //  periodo regular activo, o las aperturas especiales vigentes.
+    // =========================================================
+
+    private function _contextoPeriodo(): ?array
+    {
+        $resolver = new PeriodoResolver($this->getEntityManager()->getPDO());
+
+        $regular = $resolver->getPeriodoRegularActivo();
+        if ($regular) {
+            return ['tipo' => 'regular', 'periodoId' => $regular['id'], 'periodoIds' => [$regular['id']], 'aperturas' => []];
+        }
+
+        $aperturas = $resolver->getEspecialesActivos();
+        if (empty($aperturas)) {
+            return null;
+        }
+
+        return [
+            'tipo' => 'especial',
+            'periodoId' => null,
+            'periodoIds' => array_values(array_unique(array_column($aperturas, 'periodoId'))),
+            'aperturas' => $aperturas,
+        ];
+    }
+
+    /** Condición SQL (sobre ape y ae) y argumentos para limitar las filas al contexto. */
+    private function _filtroPeriodoSql(array $contexto): array
+    {
+        if ($contexto['tipo'] === 'regular') {
+            return ['AND ape.encuesta_liderazgo_encuesta_id = ?', [$contexto['periodoId']]];
+        }
+
+        $pares = [];
+        $args = [];
+        foreach ($contexto['aperturas'] as $a) {
+            $pares[] = '(ape.encuesta_liderazgo_encuesta_id = ? AND ae.team_asesor_id = ?)';
+            $args[] = $a['periodoId'];
+            $args[] = $a['teamId'];
+        }
+        return ['AND (' . implode(' OR ', $pares) . ')', $args];
+    }
+
+    /** Límites de OficinaEspecial (teamId => límite) que aplican al contexto. */
+    private function _limitesOficinasDelContexto(array $contexto): array
+    {
+        if ($contexto['tipo'] === 'regular') {
+            return $this->_obtenerOficinasEspecialesPorPeriodo($contexto['periodoId']);
+        }
+
+        $mapa = [];
+        foreach ($contexto['aperturas'] as $a) {
+            $limites = $this->_obtenerOficinasEspecialesPorPeriodo($a['periodoId']);
+            if (isset($limites[$a['teamId']])) {
+                $mapa[$a['teamId']] = $limites[$a['teamId']];
+            }
+        }
+        return $mapa;
+    }
+
+    /** Estado del mensaje general en aperturas: último envío y minutos que faltan para poder enviar. */
+    private function _estadoMensajeGeneralEspecial(array $aperturas): array
+    {
+        $ultimo = null;
+        $minutos = null;
+        foreach ($aperturas as $a) {
+            $f = $a['fechaUltimoEnvioGeneral'] ?? null;
+            if ($f && ($ultimo === null || $f > $ultimo)) {
+                $ultimo = $f;
+            }
+            $r = $this->_minutosRestantes($f, self::MINUTOS_ENTRE_MENSAJES_GENERAL);
+            $minutos = $minutos === null ? $r : min($minutos, $r);
+        }
+        return ['fecha' => $ultimo, 'minutos' => $minutos ?? 0];
+    }
+
+    /**
+     * SOLO PRUEBAS: reemplaza la lista real de destinatarios por IDs de prueba.
+     * Es el mismo bloque que antes estaba dentro de postActionEnviarMensajeMasivo,
+     * movido aquí para que valga igual en periodo regular y en apertura especial.
+     * Para producción, quitar el bloque (dejar solo "return $userIds;").
+     */
+    private function _aplicarModoPruebaDestinatarios(array $userIds): array
+    {
+        // ==========================================================
+        // === SOLO PRUEBAS: quitar este bloque para producción =====
+        // Reemplaza la lista real por un puñado de IDs de prueba.
+        $userIds = [
+            'ID_DE_PRUEBA_1',
+            'ID_DE_PRUEBA_2',
+            'ID_DE_PRUEBA_3',
+        ];
+        // === FIN BLOQUE DE PRUEBAS =================================
+        // ==========================================================
+
+        return $userIds;
+    }
+
+    /**
+     * Mensaje general en apertura especial: cada oficina abierta tiene su propia espera
+     * y su propio "primer envío". Solo se notifica a las oficinas que ya pueden recibirlo.
+     */
+    private function _enviarMensajeMasivoEspecial(array $aperturas): array
+    {
+        $entityManager = $this->getEntityManager();
+        $pdo = $entityManager->getPDO();
+
+        $elegibles = [];
+        $minutosMenor = null;
+        foreach ($aperturas as $a) {
+            $min = $this->_minutosRestantes($a['fechaUltimoEnvioGeneral'] ?? null, self::MINUTOS_ENTRE_MENSAJES_GENERAL);
+            if ($min > 0) {
+                $minutosMenor = $minutosMenor === null ? $min : min($minutosMenor, $min);
+                continue;
+            }
+            $elegibles[] = $a;
+        }
+
+        if (empty($elegibles)) {
+            throw new BadRequest('Debes esperar ' . $this->_formatearMinutos((int) $minutosMenor) . ' más para volver a enviar el mensaje general.');
+        }
+
+        // Evaluadores con pendientes en cada oficina abierta (userId => apertura).
+        $destinos = [];
+        $sth = $pdo->prepare(
+            "SELECT DISTINCT ape.asesor_asignado_id
+             FROM encuesta_liderazgo_asesores_por_evaluar ape
+             INNER JOIN encuesta_liderazgo_asesores_evaluados ae
+                 ON ae.encuesta_liderazgo_encuesta_id = ape.encuesta_liderazgo_encuesta_id
+                AND ae.asesor_encuestado_id = ape.asesor_encuestado_id
+                AND ae.deleted = 0
+             WHERE ape.deleted = 0 AND ape.encuesta_liderazgo_encuesta_id = ? AND ae.team_asesor_id = ?
+               AND ape.evaluado IN ('sin_evaluar', 'parcial')"
+        );
+        foreach ($elegibles as $a) {
+            $sth->execute([$a['periodoId'], $a['teamId']]);
+            foreach ($sth->fetchAll(\PDO::FETCH_COLUMN) as $uid) {
+                if (!isset($destinos[$uid])) {
+                    $destinos[$uid] = $a;
+                }
+            }
+        }
+
+        $userIds = $this->_aplicarModoPruebaDestinatarios(array_keys($destinos));
+
+        $ahora = date('Y-m-d H:i:s');
+        $enviados = 0;
+        $omitidosPorTelefono = 0;
+        $fallidos = 0;
+
+        foreach ($userIds as $userId) {
+            $apertura = $destinos[$userId] ?? $elegibles[0];
+
+            $this->_actualizarFechaMensajeIndividual($apertura['periodoId'], $userId, $ahora);
+
+            $usuario = $entityManager->getEntity('User', $userId);
+            if (!$usuario) continue;
+
+            $telefono = $this->_normalizarTelefono($usuario->get('phoneNumber'));
+            if (!$telefono) {
+                $omitidosPorTelefono++;
+                continue;
+            }
+
+            $esPrimerEnvio = empty($apertura['fechaUltimoEnvioGeneral']);
+            $template = $esPrimerEnvio ? 'evaluacin_de_liderazgo_c21' : 'amable_recordatorio_evaluacin_de_liderazgo_c21';
+            $nombre = $usuario->get('name');
+            $parametros = $esPrimerEnvio
+                ? [$nombre]
+                : [$nombre, date('Y/m/d', strtotime($apertura['fechaFin']))];
+
+            $resultado = $this->_enviarWhatsapp($telefono, $template, $parametros);
+            if ($resultado['success']) {
+                $enviados++;
+            } else {
+                $fallidos++;
+            }
+        }
+
+        // Cada oficina notificada arranca su propia espera.
+        $ids = array_column($elegibles, 'id');
+        $ph = implode(',', array_fill(0, count($ids), '?'));
+        $upd = $pdo->prepare(
+            "UPDATE encuesta_liderazgo_periodo_especial_oficina
+             SET fecha_ultimo_envio_general = ? WHERE deleted = 0 AND id IN ($ph)"
+        );
+        $upd->execute(array_merge([$ahora], $ids));
+
+        return [
+            'success' => true,
+            'fechaUltimoEnvioGeneral' => $ahora,
+            'totalNotificados' => $enviados,
+            'omitidosPorTelefono' => $omitidosPorTelefono,
+            'fallidos' => $fallidos,
+            'oficinasNotificadas' => count($elegibles),
+            'plantillaUsada' => 'apertura_especial',
+        ];
+    }
+
+    /**
+     * A qué periodo/fecha corresponde un mensaje individual a este asesor:
+     * el periodo regular activo o la apertura especial vigente de su oficina.
+     * @return array{periodoId:string, fechaFin:string, generalEnviado:bool}|null
+     */
+    private function _objetivoMensajeIndividual(string $userId): ?array
+    {
+        $periodo = $this->_obtenerPeriodoActivoEntidad();
+        if ($periodo) {
+            return [
+                'periodoId' => $periodo->get('id'),
+                'fechaFin' => $periodo->get('fechaFin'),
+                'generalEnviado' => (bool) $periodo->get('fechaUltimoEnvioGeneral'),
+            ];
+        }
+
+        $resolver = new PeriodoResolver($this->getEntityManager()->getPDO());
+        $aperturas = $resolver->getEspecialesActivosDeUsuario($userId);
+        if (empty($aperturas)) {
+            return null;
+        }
+
+        return [
+            'periodoId' => $aperturas[0]['periodoId'],
+            'fechaFin' => $aperturas[0]['fechaFin'],
+            'generalEnviado' => !empty($aperturas[0]['fechaUltimoEnvioGeneral']),
+        ];
     }
 
     private function _obtenerPeriodoActivoEntidad()
@@ -545,18 +785,16 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
 
             $pdo = $this->getEntityManager()->getPDO();
 
-            $sqlPeriodo = "SELECT id FROM encuesta_liderazgo_encuesta
-                           WHERE deleted = 0 AND fecha_inicio <= CURDATE() AND fecha_fin >= CURDATE()
-                           ORDER BY fecha_inicio DESC LIMIT 1";
-            $sth = $pdo->prepare($sqlPeriodo);
-            $sth->execute();
-            $periodo = $sth->fetch(\PDO::FETCH_ASSOC);
+            // Periodo regular activo o, si no hay, las aperturas especiales vigentes.
+            $contexto = $this->_contextoPeriodo();
 
-            if (!$periodo) {
+            if (!$contexto) {
                 return ['success' => true, 'periodoActivo' => false, 'data' => []];
             }
 
-            $oficinasEspeciales = $this->_obtenerOficinasEspecialesPorPeriodo($periodo['id']);
+            $esEspecial = $contexto['tipo'] === 'especial';
+            list($filtroPeriodo, $argsPeriodo) = $this->_filtroPeriodoSql($contexto);
+            $oficinasEspeciales = $this->_limitesOficinasDelContexto($contexto);
 
             // Se agrupa por (evaluador, oficina del líder) para poder aplicar el
             // límite de oficinas especiales por separado en cada una.
@@ -570,11 +808,11 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
                        AND ae.asesor_encuestado_id = ape.asesor_encuestado_id
                        AND ae.deleted = 0
                     WHERE ape.deleted = 0
-                      AND ape.encuesta_liderazgo_encuesta_id = ?
+                      $filtroPeriodo
                       AND ape.evaluado != 'no_aplica'
                     GROUP BY ape.asesor_asignado_id, ae.team_asesor_id";
             $sth = $pdo->prepare($sql);
-            $sth->execute([$periodo['id']]);
+            $sth->execute($argsPeriodo);
             $filasGrupo = $sth->fetchAll(\PDO::FETCH_ASSOC);
 
             // Sumar, por evaluador, el total y pendientes "efectivos" de cada oficina
@@ -640,7 +878,7 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
             $fechasMensajeIndividual = [];
             if ($esCasaNacional) {
                 $mensajesRepo = $this->getEntityManager()->getRDBRepository('EncuestaLiderazgoMensajeEvaluador')
-                    ->where(['encuestaLiderazgoEncuestaId' => $periodo['id'], 'usuarioId' => $userIds])
+                    ->where(['encuestaLiderazgoEncuestaId' => $contexto['periodoIds'], 'usuarioId' => $userIds])
                     ->select(['usuarioId', 'fechaUltimoEnvio'])
                     ->find();
                 foreach ($mensajesRepo as $m) {
@@ -693,15 +931,22 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
             $minutosRestantesGeneral = 0;
             $tiempoRestanteGeneralTexto = '0m';
             if ($esCasaNacional) {
-                $periodoEntidad = $this->getEntityManager()->getEntity('EncuestaLiderazgoEncuesta', $periodo['id']);
-                $fechaUltimoEnvioGeneral = $periodoEntidad ? $periodoEntidad->get('fechaUltimoEnvioGeneral') : null;
-                $minutosRestantesGeneral = $this->_minutosRestantes($fechaUltimoEnvioGeneral, self::MINUTOS_ENTRE_MENSAJES_GENERAL);
+                if ($esEspecial) {
+                    $estadoGeneral = $this->_estadoMensajeGeneralEspecial($contexto['aperturas']);
+                    $fechaUltimoEnvioGeneral = $estadoGeneral['fecha'];
+                    $minutosRestantesGeneral = $estadoGeneral['minutos'];
+                } else {
+                    $periodoEntidad = $this->getEntityManager()->getEntity('EncuestaLiderazgoEncuesta', $contexto['periodoId']);
+                    $fechaUltimoEnvioGeneral = $periodoEntidad ? $periodoEntidad->get('fechaUltimoEnvioGeneral') : null;
+                    $minutosRestantesGeneral = $this->_minutosRestantes($fechaUltimoEnvioGeneral, self::MINUTOS_ENTRE_MENSAJES_GENERAL);
+                }
                 $tiempoRestanteGeneralTexto = $this->_formatearMinutos($minutosRestantesGeneral);
             }
 
             return [
                 'success' => true,
                 'periodoActivo' => true,
+                'tipoPeriodo' => $contexto['tipo'],
                 'data' => $data,
                 'puedeEnviarMensajes' => $esCasaNacional,
                 'fechaUltimoEnvioGeneral' => $fechaUltimoEnvioGeneral,
@@ -731,7 +976,7 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
             throw new Forbidden('No tiene permiso para acceder a esta evaluación.');
         }
 
-        if (!$this->_periodoEstaActivo($registro->get('encuestaLiderazgoEncuestaId'))) {
+        if (!$this->_puedeResponderRegistro($registro)) {
             throw new Forbidden('El periodo de esta evaluación ya no está activo.');
         }
 
@@ -791,6 +1036,62 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
         $sth = $pdo->prepare($sql);
         $sth->execute([$periodoId, $asesorAsignadoId, $oficinaId]);
         return (int) $sth->fetchColumn();
+    }
+
+    /** Oficina del líder evaluado en este periodo (asesores_evaluados.team_asesor_id). */
+    private function _oficinaDelLider(string $periodoId, string $liderId): ?string
+    {
+        $sth = $this->getEntityManager()->getPDO()->prepare(
+            "SELECT team_asesor_id FROM encuesta_liderazgo_asesores_evaluados
+             WHERE encuesta_liderazgo_encuesta_id = ? AND asesor_encuestado_id = ? AND deleted = 0
+             LIMIT 1"
+        );
+        $sth->execute([$periodoId, $liderId]);
+        $teamId = $sth->fetchColumn();
+        return $teamId ? (string) $teamId : null;
+    }
+
+    /**
+     * ¿Se puede contestar/guardar esta evaluación ahora? Sí si su periodo es el regular
+     * activo, o si la oficina del líder tiene una apertura especial vigente sobre ese periodo.
+     */
+    private function _puedeResponderRegistro($registro): bool
+    {
+        $periodoId = $registro->get('encuestaLiderazgoEncuestaId');
+        if (!$periodoId) {
+            return false;
+        }
+
+        if ($this->_periodoEstaActivo($periodoId)) {
+            return true;
+        }
+
+        $teamId = $this->_oficinaDelLider($periodoId, (string) $registro->get('asesorEncuestadoId'));
+        if ($teamId === null) {
+            return false;
+        }
+
+        $resolver = new PeriodoResolver($this->getEntityManager()->getPDO());
+        return !empty($resolver->getEspecialesActivos([$teamId], $periodoId));
+    }
+
+    /**
+     * Fecha con la que se guarda la encuesta. En periodo regular es hoy (como siempre).
+     * En apertura especial se usa el fin del periodo original, para que los reportes
+     * (que filtran por año de la fecha de la encuesta) sigan contando el dato en su periodo.
+     */
+    private function _fechaEncuestaParaPeriodo(string $periodoId): string
+    {
+        if ($this->_periodoEstaActivo($periodoId)) {
+            return date('Y-m-d');
+        }
+
+        $sth = $this->getEntityManager()->getPDO()->prepare(
+            "SELECT fecha_fin FROM encuesta_liderazgo_encuesta WHERE id = ? AND deleted = 0"
+        );
+        $sth->execute([$periodoId]);
+        $fin = $sth->fetchColumn();
+        return $fin ? (string) $fin : date('Y-m-d');
     }
 
     private function _periodoEstaActivo(?string $periodoId): bool
@@ -933,14 +1234,20 @@ class EncuestaLiderazgoAsesoresPorEvaluar extends Record
                 $lider = $entityManager->getEntity('User', $registro->get('asesorEncuestadoId'));
                 $leaderName = $lider ? $lider->get('name') : '';
 
+                $periodoIdRegistro = $registro->get('encuestaLiderazgoEncuestaId');
+                $fechaEncuesta = $this->_fechaEncuestaParaPeriodo($periodoIdRegistro);
+                // AsesoresPorEvaluar no tiene teamAsesor: la oficina sale del líder evaluado en el periodo.
+                $oficinaEncuestaId = $registro->get('teamAsesorId')
+                    ?: $this->_oficinaDelLider($periodoIdRegistro, (string) $registro->get('asesorEncuestadoId'));
+
                 $instancia = $entityManager->getNewEntity('EncuestaLiderazgo');
                 $instancia->set([
-                    'name' => 'Encuesta Liderazgo - ' . $leaderName . ' - ' . date('Y-m-d'),
-                    'fecha' => date('Y-m-d'),
+                    'name' => 'Encuesta Liderazgo - ' . $leaderName . ' - ' . $fechaEncuesta,
+                    'fecha' => $fechaEncuesta,
                     'usuarioId' => $this->getUser()->get('id'),
                     'usuarioEvaluadoId' => $registro->get('asesorEncuestadoId'),
-                    'oficinaTeamId' => $registro->get('teamAsesorId'),
-                    'periodoEncuestaId' => $registro->get('encuestaLiderazgoEncuestaId'),
+                    'oficinaTeamId' => $oficinaEncuestaId,
+                    'periodoEncuestaId' => $periodoIdRegistro,
                 ]);
                 $entityManager->saveEntity($instancia);
 

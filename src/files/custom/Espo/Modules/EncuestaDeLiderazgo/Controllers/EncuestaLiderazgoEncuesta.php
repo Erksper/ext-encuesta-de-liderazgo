@@ -6,6 +6,7 @@ use Espo\Core\Controllers\Record;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Utils\Util;
+use Espo\Modules\EncuestaDeLiderazgo\Classes\PeriodoResolver;
 
 class EncuestaLiderazgoEncuesta extends Record
 {
@@ -231,6 +232,7 @@ class EncuestaLiderazgoEncuesta extends Record
             }
 
             // ── Crear o actualizar el periodo (bajo volumen, vía ORM) ──
+            $esPeriodoNuevo = empty($periodoId);
             if ($periodoId) {
                 $periodo = $entityManager->getEntity('EncuestaLiderazgoEncuesta', $periodoId);
                 if (!$periodo) {
@@ -249,6 +251,14 @@ class EncuestaLiderazgoEncuesta extends Record
             ]);
             $entityManager->saveEntity($periodo);
             $periodoId = $periodo->get('id');
+
+            // Un periodo regular nuevo termina de inmediato las aperturas especiales abiertas.
+            $especialesCerrados = 0;
+            if ($esPeriodoNuevo) {
+                $especialesCerrados = (new PeriodoResolver($pdo))->cerrarEspecialesActivos(
+                    'Cierre automático: se creó un periodo regular nuevo.'
+                );
+            }
 
             // ── Resolver oficinas de todos los líderes del payload ──
             $userIds = array_map(function ($l) { return $l->userId; }, $lideres);
@@ -381,6 +391,7 @@ class EncuestaLiderazgoEncuesta extends Record
                 'periodoId' => $periodoId,
                 'totalAsesoresEvaluar' => $totalActivos,
                 'lideresBloqueados' => $lideresBloqueadosNombres,
+                'especialesCerrados' => $especialesCerrados,
             ];
         } catch (Forbidden $e) {
             if ($transaccionAbierta) $pdo->rollBack();

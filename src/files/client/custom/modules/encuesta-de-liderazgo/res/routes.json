@@ -21,6 +21,13 @@
         }
     },
     {
+        "route": "Liderazgo/apertura-especial",
+        "params": {
+            "controller": "Liderazgo",
+            "action": "aperturaEspecial"
+        }
+    },
+    {
         "route": "Liderazgo/periodo",
         "params": {
             "controller": "Liderazgo",

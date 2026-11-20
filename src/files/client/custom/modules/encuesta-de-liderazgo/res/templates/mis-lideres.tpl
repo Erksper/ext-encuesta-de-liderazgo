@@ -22,6 +22,8 @@
                 y no guarda ningún tipo de acceso o credenciales al contestar las encuestas.
             </div>
 
+            <div class="el-periodo-band" id="el-especial-aviso" style="display:none;"></div>
+
             <div class="el-main-card">
                 <div class="el-main-card-body" id="el-lideres-container">
                     <div style="text-align:center; padding: 40px;">
