@@ -7,11 +7,6 @@ use Espo\Modules\EncuestaDeLiderazgo\Classes\PeriodoResolver;
 
 class EncuestaLiderazgoCategoria extends Record
 {
-    protected function checkAccess(): bool
-    {
-        return $this->getUser()->isAdmin() || $this->getUser()->isRegular();
-    }
-
     // =========================================================
     //  GET: Detalle agregado de una categoría (gauge general +
     //  tabla por pregunta), con los mismos filtros del dashboard.

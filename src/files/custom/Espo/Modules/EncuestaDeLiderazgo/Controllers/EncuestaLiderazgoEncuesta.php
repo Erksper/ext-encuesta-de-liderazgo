@@ -10,11 +10,6 @@ use Espo\Modules\EncuestaDeLiderazgo\Classes\PeriodoResolver;
 
 class EncuestaLiderazgoEncuesta extends Record
 {
-    protected function checkAccess(): bool
-    {
-        return $this->getUser()->isAdmin() || $this->getUser()->isRegular();
-    }
-
     // =========================================================
     //  Helpers de roles / oficina
     // =========================================================
